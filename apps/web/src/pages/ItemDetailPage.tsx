@@ -150,7 +150,7 @@ export function ItemDetailPage() {
     markSquareSynced,
     addPhoto,
     deleteItem,
-    isMgmtNoTaken,
+    getMgmtNoUsage,
     items,
     squareCategories,
     categoriesLoading,
@@ -709,7 +709,10 @@ export function ItemDetailPage() {
     window.setTimeout(() => setDescriptionCopyState("idle"), 2000);
   }
 
-  const mgmtNoConflict = item.mgmtNo.trim().length > 0 && isMgmtNoTaken(item.mgmtNo, item.id);
+  const mgmtNoUsage = item.mgmtNo.trim().length > 0
+    ? getMgmtNoUsage(item.mgmtNo, item.id)
+    : null;
+  const mgmtNoConflict = mgmtNoUsage !== null;
   const mainPhoto = item.photos.find((p) => p.role === "main");
   const subPhotos = item.photos.filter((p) => p.role === "sub");
   const measurePoints = item.measurePoints ?? DEFAULT_MEASURE_POINTS;
@@ -1085,7 +1088,11 @@ export function ItemDetailPage() {
                 onChange={(e) => updateItem(id!, { mgmtNo: e.target.value })}
               />
               {mgmtNoConflict && (
-                <p className="form-error">{codedUserMessage("ITEM_SKU_DUPLICATE")}</p>
+                <p className="form-error">
+                  {codedUserMessage(
+                    mgmtNoUsage === "archived" ? "ITEM_SKU_PREVIOUSLY_USED" : "ITEM_SKU_DUPLICATE",
+                  )}
+                </p>
               )}
             </div>
             <div className="field">
@@ -1356,11 +1363,8 @@ export function ItemDetailPage() {
             <h2 className="dialog-title" id="item-delete-title">この商品を削除しますか？</h2>
             <p className="dialog-message">
               {currentItem.squareObjectId
-                ? "Square側の商品も削除し、アーカイブへ移動します。"
-                : "Squareには未登録のため、アプリ側でアーカイブへ移動します。"}
-            </p>
-            <p className="dialog-note">
-              写真原本は保持されます。{hasUnsavedChanges ? "保存していない変更は反映されません。" : ""}
+                ? "このシステムではアーカイブへ移動し、Square側の商品も削除します。"
+                : "このシステムではアーカイブへ移動します。Square側の商品はありません。"}
             </p>
             {deleteError && <p className="form-error" role="alert">{deleteError}</p>}
             <div className="dialog-actions">

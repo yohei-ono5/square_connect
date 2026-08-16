@@ -57,7 +57,7 @@ export function QuickRegisterPage() {
     addItem,
     discardItem,
     saveSquareRegistration,
-    isMgmtNoTaken,
+    getMgmtNoUsage,
     items,
     squareCategories,
     categoriesLoading,
@@ -118,8 +118,11 @@ export function QuickRegisterPage() {
   // Square側の重複チェック（Square検索）とは別に、まだSquareに送っていない下書き同士の
   // SKU衝突もここで先に防ぐ。
   function checkMgmtNoAvailable(): boolean {
-    if (isMgmtNoTaken(mgmtNo)) {
-      setErrorMessage(codedUserMessage("ITEM_SKU_DUPLICATE"));
+    const usage = getMgmtNoUsage(mgmtNo);
+    if (usage) {
+      setErrorMessage(codedUserMessage(
+        usage === "archived" ? "ITEM_SKU_PREVIOUSLY_USED" : "ITEM_SKU_DUPLICATE",
+      ));
       return false;
     }
     return true;

@@ -46,6 +46,18 @@ export async function getActiveItemDeleteTarget(
   return rows[0] ?? null;
 }
 
+export async function getItemIdBySquareObjectId(
+  config: SupabaseConfig,
+  squareObjectId: string,
+): Promise<string | null> {
+  const response = await supabaseRequest(
+    config,
+    `items?square_object_id=eq.${encodeURIComponent(squareObjectId)}&select=item_id&limit=1`,
+  );
+  const rows = (await response.json()) as Array<{ item_id: string }>;
+  return rows[0]?.item_id ?? null;
+}
+
 export async function archiveDeletedItem(
   config: SupabaseConfig,
   itemId: string,
@@ -113,6 +125,17 @@ export async function listItemPhotos(
   const response = await supabaseRequest(
     config,
     `item_photos?item_id=eq.${encodeURIComponent(itemId)}&deleted_at=is.null&select=*&order=created_at.desc`,
+  );
+  return (await response.json()) as ItemPhotoRecord[];
+}
+
+export async function listAllItemPhotos(
+  config: SupabaseConfig,
+  itemId: string,
+): Promise<ItemPhotoRecord[]> {
+  const response = await supabaseRequest(
+    config,
+    `item_photos?item_id=eq.${encodeURIComponent(itemId)}&select=*&order=created_at.desc`,
   );
   return (await response.json()) as ItemPhotoRecord[];
 }

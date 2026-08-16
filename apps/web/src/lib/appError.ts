@@ -15,6 +15,10 @@ export const ERROR_DEFINITIONS = {
     code: "ERR-ITEM-001",
     message: "商品番号（SKU）が重複しています。",
   },
+  ITEM_SKU_PREVIOUSLY_USED: {
+    code: "ERR-ITEM-001",
+    message: "この商品番号（SKU）は過去の商品で使用済みです。",
+  },
   ITEM_LOAD: {
     code: "ERR-ITEM-002",
     message: "商品一覧を読み込めませんでした。画面を再読み込みしてください。",
