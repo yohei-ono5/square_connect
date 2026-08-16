@@ -7,6 +7,7 @@ keep_vars = true
 
 [vars]
 SQUARE_ENV = "production"
+SQUARE_LOCATION_ID = "LW82ENGV4G4RG"
 SQUARE_WEBHOOK_NOTIFICATION_URL = "https://square-connect.n-pr.workers.dev/api/webhooks/square"
 SUPABASE_URL = "https://gxsoswtazayaqggkvklr.supabase.co"
 
