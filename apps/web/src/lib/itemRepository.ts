@@ -342,6 +342,7 @@ export async function syncItemPhotosToSquare(itemId: string): Promise<PhotoSquar
 export type SquareItemRefresh = {
   squareObjectId: string;
   isDeleted: boolean;
+  archived: boolean;
   mgmtNo?: string;
   title?: string;
   price?: number;

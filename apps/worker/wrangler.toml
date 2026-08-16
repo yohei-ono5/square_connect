@@ -1,9 +1,14 @@
 name = 'square-connect'
 main = "src/index.ts"
 compatibility_date = "2024-09-23"
+# Git連携やCLIから再デプロイしても、Dashboardで管理している店舗IDや
+# Webhook通知URLなどの実行時変数を削除しない。
+keep_vars = true
 
 [vars]
 SQUARE_ENV = "production"
+SQUARE_LOCATION_ID = "LW82ENGV4G4RG"
+SQUARE_WEBHOOK_NOTIFICATION_URL = "https://square-connect.n-pr.workers.dev/api/webhooks/square"
 SUPABASE_URL = "https://gxsoswtazayaqggkvklr.supabase.co"
 
 [[r2_buckets]]
