@@ -202,8 +202,9 @@ Cloudflare Workerの変数`SQUARE_LOCATION_ID`へ対象店舗IDを設定する�
 
 最新情報取得はSKU検索ではなく、対象商品のSquare IDを直接使うため、別商品を誤って取り込まない。
 
-Square側の変更は`catalog.version.updated` Webhookを
-`POST /api/webhooks/square`で受信し、前回同期時刻以降の変更をSupabaseへ反映する。
+Square側の商品変更は`catalog.version.updated`、在庫変更は`inventory.count.updated` Webhookを
+`POST /api/webhooks/square`で受信する。商品削除と対象店舗の在庫0を検出した商品は
+自動でアーカイブし、在庫変更では通知対象の商品だけをSupabaseへ反映する。
 利用前に以下を行う。
 
 1. `supabase/migrations/0001_init.sql`、`0002_item_photos_square_image.sql`、
@@ -211,7 +212,8 @@ Square側の変更は`catalog.version.updated` Webhookを
    `0005_item_inventory_count.sql`、`0006_item_pants_measurements.sql`を順番に適用する
 2. Workerへ`SUPABASE_URL`、`SUPABASE_SECRET_KEY`（SupabaseのSecret key）、
    `SQUARE_WEBHOOK_SIGNATURE_KEY`、`SQUARE_WEBHOOK_NOTIFICATION_URL`を設定する
-3. Square Developer Consoleで、上記通知URLを`catalog.version.updated`へ登録する
+3. Square Developer ConsoleのProduction Webhookで、上記通知URLへ
+   `catalog.version.updated`と`inventory.count.updated`を登録する
 
 `SUPABASE_SECRET_KEY`にはSupabaseの新しいSecret key（`sb_secret_...`）を使用し、
 Legacy API Keysの`service_role`は使用しない。Secret keyはCloudflare Workerの
@@ -241,24 +243,18 @@ Square側の編集はWebhookでSupabaseへ反映する。ブラウザへ戻っ�
 未実装である。自動取得が一時的に失敗した場合は、最後に取得できた商品情報と最終確認日時を
 維持し、エンドユーザーにはエラーを表示しない。手動更新が失敗した場合はエラーコードを表示する。
 
-商品一覧の「Squareから一覧更新」は、Supabase上で未アーカイブかつSquare登録済みの商品IDだけを
-`BatchRetrieveCatalogObjects`へ最大1,000件ずつ渡し、商品情報と削除状態を一括更新する。
-Square全カタログやアーカイブ済み商品、Square未登録商品は取得対象にしない。
-取得前のSupabaseの値と比較して変更あり・差分なし・削除済み・未検出の件数を表示し、
-差分がない場合もSquareの最終確認日時は更新するが、`items.updated_at`は変更しない。
-Squareから取得した商品情報に差分がある場合だけ`items.updated_at`を更新するため、商品詳細を
-閲覧しただけでは商品一覧の更新日時順に影響しない。
 Square登録済み商品の同期済み在庫数が0の場合は、商品一覧の商品名横に`売切`バッジを表示する。
-一覧更新で在庫数0を取得した商品は売切として自動アーカイブし、Squareで削除済みの商品も
-同じ更新処理で自動アーカイブする。Squareの商品削除は`catalog.version.updated` Webhookでも
-自動アーカイブする。売切の常時監視や定期実行は未実装であり、現状の売切判定は一覧の「更新」を
-押したタイミングで行う。更新後は通常一覧・アーカイブ一覧・両タブの件数を再取得し、理由別件数を通知する。
+`inventory.count.updated`を受信すると対象店舗の現在庫をSquareへ再照会し、在庫数0なら売切として
+自動アーカイブする。`catalog.version.updated`でSquareの商品削除を検出した場合も自動アーカイブする。
+商品一覧には全件更新ボタンを置かず、定期照合も行わない。Webhookを取りこぼした商品は、一覧の
+「選択」から手動でアーカイブする。手動アーカイブではSquareの商品・写真を変更しない。
 スマートフォンで商品を多く表示できるよう統計ダッシュボードは置かず、商品名・SKUの
 キーワード検索、大カテゴリ・中カテゴリの2段階絞り込み、商品番号・価格・商品名の
 並べ替えだけをコンパクトに配置する。対象（メンズ／レディース／ユニセックス）の
 絞り込みは商品一覧に表示しない。大カテゴリを選ぶと配下の商品全体、中カテゴリを選ぶと
 該当カテゴリの商品だけを表示する。並び替えは検索結果件数と同じ行に置き、
 商品番号は「商品番号 昇順」「商品番号 降順」と表記する。
+商品一覧とアーカイブは一覧上部のタブで切り替え、共通ヘッダーには店舗名だけを表示する。
 
 ### 採寸
 

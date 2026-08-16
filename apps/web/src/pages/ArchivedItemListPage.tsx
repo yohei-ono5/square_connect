@@ -114,7 +114,6 @@ export function ArchivedItemListPage() {
         <div className="item-list-header-row">
           <h1 className="item-list-title">
             {companyName && <span className="item-list-company-name">{companyName}</span>}
-            <span>商品一覧</span>
           </h1>
           <Link to="/items/new" className="btn btn-primary">登録</Link>
         </div>

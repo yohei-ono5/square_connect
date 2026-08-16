@@ -62,7 +62,6 @@ export function ItemListPage() {
     archivedItems,
     archivedItemsLoading,
     archiveItem,
-    refreshActiveItemsFromSquare,
     squareCategories,
     categoriesLoading,
     categoriesError,
@@ -77,9 +76,6 @@ export function ItemListPage() {
   const [archiveDialogOpen, setArchiveDialogOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [archiveError, setArchiveError] = useState<string | null>(null);
-  const [squareRefreshing, setSquareRefreshing] = useState(false);
-  const [squareRefreshNotice, setSquareRefreshNotice] = useState<string | null>(null);
-  const [squareRefreshError, setSquareRefreshError] = useState<string | null>(null);
 
   useEffect(() => {
     loadSquareCategories();
@@ -192,61 +188,12 @@ export function ItemListPage() {
     }
   }
 
-  async function handleSquareListRefresh() {
-    if (squareRefreshing) return;
-    setSquareRefreshing(true);
-    setSquareRefreshNotice(null);
-    setSquareRefreshError(null);
-    try {
-      const result = await refreshActiveItemsFromSquare();
-      if (result.targeted === 0) {
-        setSquareRefreshNotice("Square登録済みの更新対象商品はありません");
-        return;
-      }
-      if (result.archived > 0) {
-        const reasons = [
-          ...(result.soldOut > 0 ? [`売切 ${result.soldOut}件`] : []),
-          ...(result.deleted > 0 ? [`Squareで削除済み ${result.deleted}件`] : []),
-        ];
-        const extras = [
-          ...(result.changed > result.archived ? [`ほか${result.changed - result.archived}件を更新`] : []),
-          ...(result.missing > 0 ? [`${result.missing}件がSquareで見つかりません`] : []),
-        ];
-        setSquareRefreshNotice(
-          `${result.archived}件を自動でアーカイブしました（${reasons.join("、")}）${extras.length > 0 ? `。${extras.join("、")}` : ""}`,
-        );
-        return;
-      }
-      if (result.changed === 0) {
-        const details = [
-          `${result.unchanged}件に差分なし`,
-          ...(result.missing > 0 ? [`${result.missing}件がSquareで見つかりません`] : []),
-        ];
-        setSquareRefreshNotice(`Square側の変更はありませんでした（${details.join("、")}）`);
-        return;
-      }
-      const details = [
-        ...(result.deleted > 0 ? [`うち${result.deleted}件がSquare側で削除済み`] : []),
-        ...(result.unchanged > 0 ? [`${result.unchanged}件は差分なし`] : []),
-        ...(result.missing > 0 ? [`${result.missing}件がSquareで見つかりません`] : []),
-      ];
-      setSquareRefreshNotice(
-        `Squareの変更を${result.changed}件反映しました${details.length > 0 ? `（${details.join("、")}）` : ""}`,
-      );
-    } catch (error) {
-      setSquareRefreshError(toUserErrorMessage(error, "SQUARE_LIST_REFRESH"));
-    } finally {
-      setSquareRefreshing(false);
-    }
-  }
-
   return (
     <div className="screen">
       <div className="header">
         <div className="item-list-header-row">
           <h1 className="item-list-title">
             {companyName && <span className="item-list-company-name">{companyName}</span>}
-            <span>商品一覧</span>
           </h1>
           <div className="header-actions">
             {selectionMode ? (
@@ -260,16 +207,6 @@ export function ItemListPage() {
               </>
             ) : (
               <>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleSquareListRefresh}
-                  disabled={squareRefreshing || itemsLoading || !items.some((item) => item.squareObjectId)}
-                  aria-label="Squareから商品一覧を更新"
-                  title="Squareから商品一覧を更新"
-                >
-                  {squareRefreshing ? "更新中…" : "更新"}
-                </button>
                 <button type="button" className="btn" onClick={toggleSelectionMode} disabled={visibleItems.length === 0}>
                   選択
                 </button>
@@ -294,16 +231,6 @@ export function ItemListPage() {
             role="status"
           >
             {navigationNotice.notice}
-          </p>
-        )}
-        {squareRefreshNotice && (
-          <p className="list-notice" role="status">
-            {squareRefreshNotice}
-          </p>
-        )}
-        {squareRefreshError && (
-          <p className="form-error" role="alert">
-            {squareRefreshError}
           </p>
         )}
         <div className="filter-bar">
