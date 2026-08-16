@@ -50,6 +50,24 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe("development CORS", () => {
+  it("allows the Vite fallback port used by the local app", async () => {
+    const response = await app.request(
+      "/api/items/sync-active-from-square",
+      {
+        method: "OPTIONS",
+        headers: {
+          Origin: "http://127.0.0.1:5174",
+          "Access-Control-Request-Method": "POST",
+        },
+      },
+      env,
+    );
+
+    expect(response.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:5174");
+  });
+});
+
 describe("item photo storage", () => {
   it("serves a stored R2 image from its media URL", async () => {
     const itemId = "22c9f0c8-a7be-4438-a1a2-1c7a6722dbd4";
@@ -687,6 +705,26 @@ describe("POST /api/items/:id/register-to-square", () => {
 });
 
 describe("POST /api/items/sync-active-from-square", () => {
+  it("supports the legacy service role key used by existing local settings", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(squareResponse([]));
+    const { SUPABASE_SECRET_KEY: _unused, ...baseEnv } = env;
+    const legacyEnv = {
+      ...baseEnv,
+      SUPABASE_SERVICE_ROLE_KEY: "legacy-service-role-jwt",
+    };
+
+    const response = await app.request(
+      "/api/items/sync-active-from-square",
+      { method: "POST" },
+      legacyEnv,
+    );
+
+    expect(response.status).toBe(200);
+    const headers = new Headers(fetchSpy.mock.calls[0][1]?.headers);
+    expect(headers.get("apikey")).toBe("legacy-service-role-jwt");
+    expect(headers.get("Authorization")).toBe("Bearer legacy-service-role-jwt");
+  });
+
   it("batch retrieves only active registered item IDs and updates Supabase", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -1295,6 +1333,124 @@ describe("POST /api/webhooks/square", () => {
       deleted_at: expect.any(String),
       updated_at: expect.any(String),
     });
+  });
+
+  it("automatically archives only the sold-out variation from an inventory webhook", async () => {
+    const body = JSON.stringify({
+      merchant_id: "merchant-1",
+      type: "inventory.count.updated",
+      event_id: "event-inventory-1",
+      data: {
+        object: {
+          inventory_counts: [
+            {
+              catalog_object_id: "square-variation-sold-out",
+              catalog_object_type: "ITEM_VARIATION",
+              location_id: "square-location-1",
+              quantity: "0",
+              state: "IN_STOCK",
+            },
+            {
+              catalog_object_id: "variation-at-another-location",
+              catalog_object_type: "ITEM_VARIATION",
+              location_id: "another-location",
+              quantity: "0",
+              state: "IN_STOCK",
+            },
+          ],
+        },
+      },
+    });
+    const signature = await squareWebhookSignature(body);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse({
+        counts: [{
+          catalog_object_id: "square-variation-sold-out",
+          location_id: "square-location-1",
+          quantity: "0",
+          state: "IN_STOCK",
+        }],
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+
+    const response = await app.request(
+      "/api/webhooks/square",
+      {
+        method: "POST",
+        headers: { "x-square-hmacsha256-signature": signature },
+        body,
+      },
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, syncedItems: 1, archived: 1 });
+    expect(fetchSpy.mock.calls[0][0]).toBe(
+      "https://connect.squareupsandbox.com/v2/inventory/counts/batch-retrieve",
+    );
+    expect(JSON.parse(String(fetchSpy.mock.calls[0][1]?.body))).toEqual({
+      catalog_object_ids: ["square-variation-sold-out"],
+      location_ids: ["square-location-1"],
+      states: ["IN_STOCK"],
+    });
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      "https://project.supabase.co/rest/v1/items?square_variation_id=eq.square-variation-sold-out&deleted_at=is.null",
+    );
+    expect(JSON.parse(String(fetchSpy.mock.calls[1][1]?.body))).toMatchObject({
+      inventory_count: 0,
+      deleted_at: expect.any(String),
+      square_synced_at: expect.any(String),
+      updated_at: expect.any(String),
+    });
+  });
+
+  it("updates inventory without restoring an already archived item", async () => {
+    const body = JSON.stringify({
+      merchant_id: "merchant-1",
+      type: "inventory.count.updated",
+      event_id: "event-inventory-restocked",
+      data: {
+        object: {
+          inventory_counts: [{
+            catalog_object_id: "square-variation-restocked",
+            catalog_object_type: "ITEM_VARIATION",
+            location_id: "square-location-1",
+            quantity: "2",
+            state: "IN_STOCK",
+          }],
+        },
+      },
+    });
+    const signature = await squareWebhookSignature(body);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse({
+        counts: [{
+          catalog_object_id: "square-variation-restocked",
+          location_id: "square-location-1",
+          quantity: "2",
+          state: "IN_STOCK",
+        }],
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+
+    const response = await app.request(
+      "/api/webhooks/square",
+      {
+        method: "POST",
+        headers: { "x-square-hmacsha256-signature": signature },
+        body,
+      },
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, syncedItems: 1, archived: 0 });
+    expect(String(fetchSpy.mock.calls[1][0])).toContain("&deleted_at=is.null");
+    expect(JSON.parse(String(fetchSpy.mock.calls[1][1]?.body))).not.toHaveProperty("deleted_at");
   });
 });
 

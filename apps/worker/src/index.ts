@@ -35,6 +35,7 @@ import {
   saveCatalogUpdatedAt,
   saveItemPhotoSquareImageId,
   updateItemBySquareId,
+  updateItemBySquareVariationId,
   type ActiveSquareItem,
   type SquareItemPatch,
 } from "./supabase";
@@ -48,7 +49,8 @@ type Bindings = {
   SQUARE_WEBHOOK_SIGNATURE_KEY: string;
   SQUARE_WEBHOOK_NOTIFICATION_URL: string;
   SUPABASE_URL: string;
-  SUPABASE_SECRET_KEY: string;
+  SUPABASE_SECRET_KEY?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
 };
 
 const app = new Hono<{ Bindings: Bindings }>();
@@ -56,7 +58,10 @@ const app = new Hono<{ Bindings: Bindings }>();
 app.use(
   "/api/*",
   cors({
-    origin: ["http://localhost:5173", "http://127.0.0.1:5173"],
+    origin: (origin) =>
+      /^http:\/\/(?:localhost|127\.0\.0\.1):517[3-9]$/.test(origin)
+        ? origin
+        : "http://localhost:5173",
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["Content-Type"],
   }),
@@ -107,7 +112,15 @@ function resolveSquareInventoryLocation(env: Bindings) {
 }
 
 function supabaseConfig(env: Bindings) {
-  return { url: env.SUPABASE_URL, secretKey: env.SUPABASE_SECRET_KEY };
+  const secretKey = env.SUPABASE_SECRET_KEY?.trim();
+  const legacyServiceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  return {
+    url: env.SUPABASE_URL,
+    secretKey: secretKey || legacyServiceRoleKey || "",
+    ...(!secretKey && legacyServiceRoleKey
+      ? { authorization: `Bearer ${legacyServiceRoleKey}` }
+      : {}),
+  };
 }
 
 function squareSnapshotPatch(
@@ -433,6 +446,22 @@ type CatalogVersionUpdatedEvent = {
   data?: { object?: { catalog_version?: { updated_at?: string } } };
 };
 
+type InventoryCountUpdatedEvent = {
+  merchant_id?: string;
+  type?: string;
+  event_id?: string;
+  data?: {
+    object?: {
+      inventory_counts?: Array<{
+        catalog_object_id?: string;
+        catalog_object_type?: string;
+        location_id?: string;
+        state?: string;
+      }>;
+    };
+  };
+};
+
 app.post("/api/webhooks/square", async (c) => {
   const rawBody = await c.req.text();
   const isValid = await verifySquareWebhookSignature(
@@ -443,27 +472,76 @@ app.post("/api/webhooks/square", async (c) => {
   );
   if (!isValid) return c.json({ error: "invalid_signature" }, 403);
 
-  let event: CatalogVersionUpdatedEvent;
+  let event: CatalogVersionUpdatedEvent | InventoryCountUpdatedEvent;
   try {
-    event = JSON.parse(rawBody) as CatalogVersionUpdatedEvent;
+    event = JSON.parse(rawBody) as CatalogVersionUpdatedEvent | InventoryCountUpdatedEvent;
   } catch {
     return c.json({ error: "invalid_json" }, 400);
   }
+
+  if (event.type === "inventory.count.updated") {
+    const eventId = event.event_id;
+    const inventoryCounts = (event as InventoryCountUpdatedEvent).data?.object?.inventory_counts;
+    if (!event.merchant_id || !eventId || !Array.isArray(inventoryCounts)) {
+      return c.json({ error: "invalid_event" }, 400);
+    }
+
+    const database = supabaseConfig(c.env);
+    try {
+      const locationId = await resolveSquareInventoryLocation(c.env);
+      const variationIds = [...new Set(
+        inventoryCounts
+          .filter((count) =>
+            count.catalog_object_type === "ITEM_VARIATION"
+            && count.location_id === locationId
+            && count.state === "IN_STOCK"
+            && Boolean(count.catalog_object_id),
+          )
+          .map((count) => count.catalog_object_id as string),
+      )];
+      const currentCounts = await batchRetrieveInventoryCounts(
+        squareConfig(c.env),
+        variationIds,
+        locationId,
+      );
+      const syncedAt = new Date().toISOString();
+      let archived = 0;
+
+      // 通常は1件だが、一括在庫変更WebhookでもSupabaseへ接続しすぎないよう3件ずつ処理する。
+      for (let offset = 0; offset < variationIds.length; offset += 3) {
+        const batch = variationIds.slice(offset, offset + 3);
+        await Promise.all(batch.map((variationId) => {
+          const inventoryCount = currentCounts.get(variationId) ?? 0;
+          if (inventoryCount === 0) archived += 1;
+          return updateItemBySquareVariationId(database, variationId, {
+            inventory_count: inventoryCount,
+            square_synced_at: syncedAt,
+            square_deleted_at: null,
+            updated_at: syncedAt,
+            ...(inventoryCount === 0 ? { deleted_at: syncedAt } : {}),
+          });
+        }));
+      }
+      await recordWebhookEvent(database, eventId, event.type);
+      return c.json({ ok: true, syncedItems: variationIds.length, archived });
+    } catch (error) {
+      console.error("Square inventory webhook sync failed", error);
+      return c.json({ error: "sync_failed" }, 500);
+    }
+  }
+
   if (event.type !== "catalog.version.updated") return c.json({ ok: true, ignored: true });
 
   const merchantId = event.merchant_id;
   const eventId = event.event_id;
-  const catalogUpdatedAt = event.data?.object?.catalog_version?.updated_at;
+  const catalogUpdatedAt = (event as CatalogVersionUpdatedEvent).data?.object?.catalog_version?.updated_at;
   if (!merchantId || !eventId || !catalogUpdatedAt || Number.isNaN(Date.parse(catalogUpdatedAt))) {
     return c.json({ error: "invalid_event" }, 400);
   }
 
-  const supabaseConfig = {
-    url: c.env.SUPABASE_URL,
-    secretKey: c.env.SUPABASE_SECRET_KEY,
-  };
+  const database = supabaseConfig(c.env);
   try {
-    const beginTime = (await getLastCatalogUpdatedAt(supabaseConfig, merchantId)) ?? "1970-01-01T00:00:00Z";
+    const beginTime = (await getLastCatalogUpdatedAt(database, merchantId)) ?? "1970-01-01T00:00:00Z";
     const changedItems = await searchChangedSquareItems(
       { accessToken: c.env.SQUARE_ACCESS_TOKEN, environment: c.env.SQUARE_ENV },
       beginTime,
@@ -471,7 +549,7 @@ app.post("/api/webhooks/square", async (c) => {
     const syncedAt = new Date().toISOString();
     await Promise.all(
       changedItems.map((item) =>
-        updateItemBySquareId(supabaseConfig, item.squareObjectId, item.isDeleted
+        updateItemBySquareId(database, item.squareObjectId, item.isDeleted
           ? {
               square_version: item.version,
               square_synced_at: syncedAt,
@@ -493,8 +571,8 @@ app.post("/api/webhooks/square", async (c) => {
         ),
       ),
     );
-    await saveCatalogUpdatedAt(supabaseConfig, merchantId, catalogUpdatedAt);
-    await recordWebhookEvent(supabaseConfig, eventId, event.type);
+    await saveCatalogUpdatedAt(database, merchantId, catalogUpdatedAt);
+    await recordWebhookEvent(database, eventId, event.type);
     return c.json({ ok: true, syncedItems: changedItems.length });
   } catch (error) {
     console.error("Square webhook sync failed", error);

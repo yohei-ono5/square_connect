@@ -1,6 +1,7 @@
 export type SupabaseConfig = {
   url: string;
   secretKey: string;
+  authorization?: string;
 };
 
 export type ItemPhotoRecord = {
@@ -159,9 +160,10 @@ async function supabaseRequest(
   const response = await fetch(`${config.url.replace(/\/$/, "")}/rest/v1/${path}`, {
     ...init,
     headers: {
-      // Supabaseの新しいSecret keyはJWTではないため、Authorizationには設定しない。
-      // バックエンドからのData API呼び出しはapikeyヘッダーだけで認証する。
+      // 新しいSecret keyはapikeyだけで認証する。旧service_role JWTを使う
+      // ローカル環境では、後方互換のためAuthorizationも付与する。
       apikey: config.secretKey,
+      ...(config.authorization ? { Authorization: config.authorization } : {}),
       "Content-Type": "application/json",
       ...init.headers,
     },
@@ -234,6 +236,22 @@ export async function updateItemBySquareId(
     headers: { Prefer: "return=minimal" },
     body: JSON.stringify(patch),
   });
+}
+
+export async function updateItemBySquareVariationId(
+  config: SupabaseConfig,
+  squareVariationId: string,
+  patch: SquareItemPatch,
+): Promise<void> {
+  await supabaseRequest(
+    config,
+    `items?square_variation_id=eq.${encodeURIComponent(squareVariationId)}&deleted_at=is.null`,
+    {
+      method: "PATCH",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify(patch),
+    },
+  );
 }
 
 export async function createItemPhoto(
