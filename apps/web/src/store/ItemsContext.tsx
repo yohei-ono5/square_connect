@@ -5,10 +5,12 @@ import { WORKER_BASE_URL } from "../lib/config";
 import { AppError, toUserErrorMessage } from "../lib/appError";
 import {
   createItem as createStoredItem,
+  deleteItem as deleteStoredItem,
   deleteItemPhoto as deleteStoredPhoto,
   archiveItem as archiveStoredItem,
   discardUnregisteredItem,
   getDefaultCompanyName,
+  listArchivedItems,
   listItemPhotos,
   listItems,
   markItemSquareSynced,
@@ -59,9 +61,14 @@ type ItemsContextValue = {
   itemsLoading: boolean;
   itemsError: string | null;
   reloadItems: () => Promise<void>;
+  archivedItems: MockItem[];
+  archivedItemsLoading: boolean;
+  archivedItemsError: string | null;
+  reloadArchivedItems: () => Promise<void>;
   getItem: (id: string) => MockItem | undefined;
   addItem: (input: QuickRegisterInput) => Promise<MockItem>;
   archiveItem: (id: string) => Promise<void>;
+  deleteItem: (id: string) => Promise<{ squareDeleted: boolean }>;
   discardItem: (id: string) => Promise<void>;
   updateItem: (id: string, patch: Partial<MockItem>) => void;
   saveItem: (id: string, pendingPhotoDeletionIds?: string[]) => Promise<void>;
@@ -94,6 +101,9 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<MockItem[]>([]);
   const [itemsLoading, setItemsLoading] = useState(true);
   const [itemsError, setItemsError] = useState<string | null>(null);
+  const [archivedItems, setArchivedItems] = useState<MockItem[]>([]);
+  const [archivedItemsLoading, setArchivedItemsLoading] = useState(true);
+  const [archivedItemsError, setArchivedItemsError] = useState<string | null>(null);
   const [squareCategories, setSquareCategories] = useState<SquareCategory[] | null>(null);
   const [categoriesLoading, setCategoriesLoading] = useState(false);
   const [categoriesError, setCategoriesError] = useState<string | null>(null);
@@ -122,6 +132,15 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
     setItemsError(null);
   }, []);
 
+  const reloadArchivedItems = useCallback(async () => {
+    const [storedItems, storedPhotos] = await Promise.all([listArchivedItems(), listItemPhotos()]);
+    setArchivedItems(storedItems.map((item) => ({
+      ...item,
+      photos: storedPhotos.filter((photo) => photo.itemId === item.id),
+    })));
+    setArchivedItemsError(null);
+  }, []);
+
   useEffect(() => {
     let active = true;
     setItemsLoading(true);
@@ -137,6 +156,22 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
       active = false;
     };
   }, [reloadItems]);
+
+  useEffect(() => {
+    let active = true;
+    setArchivedItemsLoading(true);
+    reloadArchivedItems()
+      .catch((error: unknown) => {
+        if (!active) return;
+        setArchivedItemsError(toUserErrorMessage(error, "ITEM_LOAD"));
+      })
+      .finally(() => {
+        if (active) setArchivedItemsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [reloadArchivedItems]);
 
   // 詳細画面のuseEffectから安全に呼べるよう参照を固定する。失敗時も自動で再試行を
   // 繰り返さず、画面を開いている間は結果（成功・空・失敗）をそのまま表示する。
@@ -168,6 +203,10 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
       itemsLoading,
       itemsError,
       reloadItems,
+      archivedItems,
+      archivedItemsLoading,
+      archivedItemsError,
+      reloadArchivedItems,
       getItem: (id) => items.find((it) => it.id === id),
       addItem: async (input) => {
         const storedItem = await createStoredItem({
@@ -211,8 +250,34 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
       archiveItem: async (id) => {
         // アーカイブではSquareやR2のデータを変更せず、Supabase上で一覧から
         // 非表示にするだけに留める。Squareの商品IDと写真はそのまま保持する。
-        await archiveStoredItem(id);
+        const item = items.find((candidate) => candidate.id === id);
+        const archivedAt = await archiveStoredItem(id);
         setItems((prev) => prev.filter((it) => it.id !== id));
+        if (item) {
+          setArchivedItems((prev) => [
+            { ...item, archivedAt, updatedAt: archivedAt },
+            ...prev.filter((candidate) => candidate.id !== id),
+          ]);
+        }
+      },
+      deleteItem: async (id) => {
+        const item = items.find((candidate) => candidate.id === id);
+        const result = await deleteStoredItem(id);
+        setItems((prev) => prev.filter((candidate) => candidate.id !== id));
+        if (item) {
+          setArchivedItems((prev) => [
+            {
+              ...item,
+              archivedAt: result.archivedAt,
+              updatedAt: result.archivedAt,
+              ...(result.squareDeleted
+                ? { squareDeletedAt: result.archivedAt, squareSyncedAt: result.archivedAt }
+                : {}),
+            },
+            ...prev.filter((candidate) => candidate.id !== id),
+          ]);
+        }
+        return { squareDeleted: result.squareDeleted };
       },
       discardItem: async (id) => {
         // 呼び出し元が商品作成直後の古いstateを参照していても、保存済み写真を
@@ -299,7 +364,7 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
       },
       refreshActiveItemsFromSquare: async () => {
         const result = await refreshStoredActiveItemsFromSquare();
-        await reloadItems();
+        await Promise.all([reloadItems(), reloadArchivedItems()]);
         return result;
       },
       refreshItemFromSquare: async (id) => {
@@ -351,7 +416,21 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
       // カテゴリはSquare側で頻繁に変わるものではないため、セッション中に1回だけ取得してキャッシュする。
       loadSquareCategories,
     }),
-    [companyName, items, itemsLoading, itemsError, reloadItems, squareCategories, categoriesLoading, categoriesError, loadSquareCategories],
+    [
+      companyName,
+      items,
+      itemsLoading,
+      itemsError,
+      reloadItems,
+      archivedItems,
+      archivedItemsLoading,
+      archivedItemsError,
+      reloadArchivedItems,
+      squareCategories,
+      categoriesLoading,
+      categoriesError,
+      loadSquareCategories,
+    ],
   );
 
   return <ItemsContext.Provider value={value}>{children}</ItemsContext.Provider>;

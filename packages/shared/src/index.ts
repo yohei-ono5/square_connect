@@ -40,11 +40,22 @@ export const ItemSchema = z.object({
       sleeveCm: z.number().nullable(),
     })
     .nullable(),
+  pantsMeasurements: z
+    .object({
+      waistCm: z.number().nullable(),
+      riseCm: z.number().nullable(),
+      inseamCm: z.number().nullable(),
+      thighCm: z.number().nullable(),
+      hemCm: z.number().nullable(),
+    })
+    .nullable()
+    .optional(),
   description: z.string().nullable(),
   squareObjectId: z.string().nullable(),
   updatedAt: z.string().optional(),
   squareSyncedAt: z.string().nullable().optional(),
   squareDeletedAt: z.string().nullable().optional(),
+  archivedAt: z.string().nullable().optional(),
 });
 export type Item = z.infer<typeof ItemSchema>;
 
@@ -100,20 +111,31 @@ export const CONDITION_LABELS: Record<NonNullable<Condition>, string> = {
 
 // Square側の商品説明・アプリの説明文プレビュー両方から使う。未設定の項目は行ごと省略する。
 export function buildDescription(
-  item: Pick<Item, "title" | "size" | "condition" | "measurements">,
+  item: Pick<Item, "title" | "size" | "condition" | "measurements" | "pantsMeasurements">,
 ): string {
   const lines: string[] = [item.title, ""];
 
   const m = item.measurements;
   const hasAnyMeasurement = m != null && Object.values(m).some((v) => v != null);
-  if (item.size != null || hasAnyMeasurement) {
+  const pants = item.pantsMeasurements;
+  const hasAnyPantsMeasurement = pants != null && Object.values(pants).some((v) => v != null);
+  if (item.size != null || hasAnyMeasurement || hasAnyPantsMeasurement) {
     lines.push("▪️商品サイズ（平置き実寸−cm−）");
     if (item.size != null) lines.push(`SIZE：${item.size}`);
-    if (m?.shoulderCm != null) lines.push(`肩幅：${m.shoulderCm}cm`);
-    if (m?.chestCm != null) lines.push(`身幅：${m.chestCm}cm`);
-    if (m?.lengthCm != null) lines.push(`着丈：${m.lengthCm}cm`);
-    if (m?.sleeveCm != null) lines.push(`袖丈：${m.sleeveCm}cm`);
-    if (hasAnyMeasurement) lines.push("※多少の誤差はご了承ください");
+    // パンツ寸法が入っている商品ではパンツ側を優先し、誤って残ったトップス寸法を
+    // Squareの商品説明へ混在させない。
+    if (!hasAnyPantsMeasurement) {
+      if (m?.shoulderCm != null) lines.push(`肩幅：${m.shoulderCm}cm`);
+      if (m?.chestCm != null) lines.push(`身幅：${m.chestCm}cm`);
+      if (m?.lengthCm != null) lines.push(`着丈：${m.lengthCm}cm`);
+      if (m?.sleeveCm != null) lines.push(`袖丈：${m.sleeveCm}cm`);
+    }
+    if (pants?.waistCm != null) lines.push(`ウエスト：${pants.waistCm}cm`);
+    if (pants?.riseCm != null) lines.push(`股上：${pants.riseCm}cm`);
+    if (pants?.inseamCm != null) lines.push(`股下：${pants.inseamCm}cm`);
+    if (pants?.thighCm != null) lines.push(`もも周り：${pants.thighCm}cm`);
+    if (pants?.hemCm != null) lines.push(`裾周り：${pants.hemCm}cm`);
+    if (hasAnyMeasurement || hasAnyPantsMeasurement) lines.push("※多少の誤差はご了承ください");
     lines.push("");
   }
 

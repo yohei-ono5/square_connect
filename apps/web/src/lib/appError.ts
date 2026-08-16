@@ -31,6 +31,10 @@ export const ERROR_DEFINITIONS = {
     code: "ERR-ITEM-005",
     message: "商品が見つかりません。商品一覧を再読み込みしてください。",
   },
+  ITEM_DELETE: {
+    code: "ERR-ITEM-006",
+    message: "商品を削除できませんでした。もう一度お試しください。",
+  },
   PHOTO_LOAD: {
     code: "ERR-PHOTO-001",
     message: "写真を読み込めませんでした。画面を再読み込みしてください。",

@@ -108,6 +108,52 @@ a {
   white-space: nowrap;
 }
 
+.item-list-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.item-list-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 12px;
+  padding: 3px;
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+}
+
+.item-list-tab {
+  display: flex;
+  min-width: 0;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0.5px solid transparent;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.item-list-tab.active {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+}
+
+.item-list-tab-count {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
 .item-list-company-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -172,6 +218,16 @@ h1 {
 
 .btn-danger {
   color: #b42318;
+}
+
+.btn-delete-solid {
+  border-color: #b42318;
+  background: #b42318;
+  color: #ffffff;
+}
+
+.btn-delete-solid:hover {
+  background: #8f1c13;
 }
 
 .btn-archive {
@@ -279,6 +335,69 @@ h1 {
   gap: 5px;
   margin: 0;
   font-size: 14px;
+}
+
+.archived-list-item {
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.archived-list-item:hover {
+  background: transparent;
+}
+
+.archived-item-primary {
+  min-width: 0;
+}
+
+.archived-item-meta {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.archived-item-meta time {
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.archive-reason {
+  padding: 2px 7px;
+  font-size: 10px;
+}
+
+.archive-reason-sold-out,
+.archive-reason-square-deleted {
+  background: #fce8e6;
+  color: #b42318;
+}
+
+.archive-reason-manual {
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+}
+
+.archive-empty-state {
+  padding-top: 28px;
+  text-align: center;
+}
+
+.archive-empty-title {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+
+.empty-message {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.item-list-controls .filter-sort {
+  width: 154px;
 }
 
 .inventory-sold-out-badge {
@@ -840,6 +959,14 @@ h1 {
   text-align: center;
 }
 
+.item-delete-section {
+  padding-top: 4px;
+}
+
+.item-delete-section .btn-danger {
+  min-height: 44px;
+}
+
 .toast {
   font-size: 12px;
   color: var(--text-secondary);
@@ -851,6 +978,35 @@ h1 {
   font-size: 13px;
   border-collapse: collapse;
   margin-top: 12px;
+}
+
+.measure-kind-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 18px;
+  padding: 3px;
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+}
+
+.measure-kind-tab {
+  min-height: 44px;
+  border: 0.5px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.measure-kind-tab.active {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
 }
 
 .measure-table td {
@@ -1049,6 +1205,14 @@ h1 {
     padding-right: 2px;
     padding-left: 2px;
     font-size: 12px;
+  }
+
+  .archived-list-item {
+    gap: 8px;
+  }
+
+  .archived-item-meta {
+    max-width: 124px;
   }
 }
 

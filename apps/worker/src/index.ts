@@ -4,6 +4,7 @@ import { RegisterToSquareInputSchema, UpdateSquareItemInputSchema } from "@squar
 import {
   batchRetrieveInventoryCounts,
   batchRetrieveSquareItems,
+  deleteCatalogItem,
   deleteCatalogImage,
   DuplicateSkuError,
   listSquareCategories,
@@ -19,9 +20,11 @@ import {
   type SquareItemSnapshot,
 } from "./square";
 import {
+  archiveDeletedItem,
   createItemPhoto,
   deleteItemPhoto,
   getActiveSquareItem,
+  getActiveItemDeleteTarget,
   getItemPhoto,
   getItemSquareObjectId,
   getLastCatalogUpdatedAt,
@@ -111,12 +114,15 @@ function squareSnapshotPatch(
   snapshot: SquareItemSnapshot,
   syncedAt: string,
   contentChanged = true,
+  autoArchive = false,
 ): SquareItemPatch {
+  const shouldArchive = autoArchive && (snapshot.isDeleted || snapshot.inventoryCount === 0);
   if (snapshot.isDeleted) {
     return {
       square_version: snapshot.version,
       square_synced_at: syncedAt,
       square_deleted_at: syncedAt,
+      ...(shouldArchive ? { deleted_at: syncedAt } : {}),
       ...(contentChanged ? { updated_at: syncedAt } : {}),
     };
   }
@@ -131,6 +137,7 @@ function squareSnapshotPatch(
     square_version: snapshot.version,
     square_synced_at: syncedAt,
     square_deleted_at: null,
+    ...(shouldArchive ? { deleted_at: syncedAt } : {}),
     ...(contentChanged ? { updated_at: syncedAt } : {}),
   };
 }
@@ -140,6 +147,7 @@ async function updateSquareSnapshots(
   snapshots: SquareItemSnapshot[],
   syncedAt: string,
   changedObjectIds: ReadonlySet<string>,
+  autoArchive = false,
 ): Promise<void> {
   // Supabaseへ一度に大量接続しないよう、最大10件ずつ更新する。
   for (let offset = 0; offset < snapshots.length; offset += 10) {
@@ -148,7 +156,12 @@ async function updateSquareSnapshots(
         updateItemBySquareId(
           database,
           snapshot.squareObjectId,
-          squareSnapshotPatch(snapshot, syncedAt, changedObjectIds.has(snapshot.squareObjectId)),
+          squareSnapshotPatch(
+            snapshot,
+            syncedAt,
+            changedObjectIds.has(snapshot.squareObjectId),
+            autoArchive,
+          ),
         ),
       ),
     );
@@ -463,6 +476,7 @@ app.post("/api/webhooks/square", async (c) => {
               square_version: item.version,
               square_synced_at: syncedAt,
               square_deleted_at: catalogUpdatedAt,
+              deleted_at: syncedAt,
               updated_at: syncedAt,
             }
           : {
@@ -623,7 +637,15 @@ app.post("/api/items/sync-active-from-square", async (c) => {
     const activeItems = await listActiveSquareItems(database);
     const squareObjectIds = activeItems.map((item) => item.square_object_id);
     if (squareObjectIds.length === 0) {
-      return c.json({ targeted: 0, changed: 0, unchanged: 0, deleted: 0, missing: 0 });
+      return c.json({
+        targeted: 0,
+        changed: 0,
+        unchanged: 0,
+        deleted: 0,
+        soldOut: 0,
+        archived: 0,
+        missing: 0,
+      });
     }
 
     const catalogSnapshots = await batchRetrieveSquareItems(squareConfig(c.env), squareObjectIds);
@@ -649,14 +671,20 @@ app.post("/api/items/sync-active-from-square", async (c) => {
       return currentItem ? hasSquareSnapshotChanged(currentItem, snapshot) : false;
     });
     const changedObjectIds = new Set(changedSnapshots.map((snapshot) => snapshot.squareObjectId));
-    await updateSquareSnapshots(database, snapshots, syncedAt, changedObjectIds);
+    await updateSquareSnapshots(database, snapshots, syncedAt, changedObjectIds, true);
 
     const returnedIds = new Set(snapshots.map((snapshot) => snapshot.squareObjectId));
+    const deletedSnapshots = snapshots.filter((snapshot) => snapshot.isDeleted);
+    const soldOutSnapshots = snapshots.filter(
+      (snapshot) => !snapshot.isDeleted && snapshot.inventoryCount === 0,
+    );
     return c.json({
       targeted: squareObjectIds.length,
       changed: changedSnapshots.length,
       unchanged: snapshots.length - changedSnapshots.length,
-      deleted: changedSnapshots.filter((snapshot) => snapshot.isDeleted).length,
+      deleted: deletedSnapshots.length,
+      soldOut: soldOutSnapshots.length,
+      archived: deletedSnapshots.length + soldOutSnapshots.length,
       missing: squareObjectIds.filter((id) => !returnedIds.has(id)).length,
       syncedAt,
     });
@@ -667,6 +695,37 @@ app.post("/api/items/sync-active-from-square", async (c) => {
     }
     console.error("Square active item sync failed", error);
     return c.json({ error: "sync_failed", message: "商品一覧の更新に失敗しました" }, 500);
+  }
+});
+
+app.delete("/api/items/:id/square", async (c) => {
+  const itemId = c.req.param("id");
+  if (!isValidItemId(itemId)) {
+    return c.json({ error: "invalid_item_id", message: "商品IDが不正です" }, 400);
+  }
+
+  try {
+    const database = supabaseConfig(c.env);
+    const target = await getActiveItemDeleteTarget(database, itemId);
+    if (!target) {
+      return c.json({ error: "item_not_found", message: "商品が見つかりません" }, 404);
+    }
+
+    const squareDeleted = Boolean(target.square_object_id);
+    if (target.square_object_id) {
+      await deleteCatalogItem(squareConfig(c.env), target.square_object_id);
+    }
+
+    const archivedAt = new Date().toISOString();
+    await archiveDeletedItem(database, itemId, archivedAt, squareDeleted);
+    return c.json({ squareDeleted, archivedAt });
+  } catch (error) {
+    if (error instanceof SquareApiError) {
+      console.error("Square item deletion failed", error.status, error.errors);
+      return c.json({ error: "square_api_error", message: "Squareの商品を削除できませんでした" }, 502);
+    }
+    console.error("Item deletion failed", error);
+    return c.json({ error: "delete_failed", message: "商品を削除できませんでした" }, 500);
   }
 });
 

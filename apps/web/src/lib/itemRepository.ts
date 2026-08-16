@@ -43,11 +43,17 @@ type ItemRow = {
   m_chest: number | null;
   m_length: number | null;
   m_sleeve: number | null;
+  p_waist?: number | null;
+  p_rise?: number | null;
+  p_inseam?: number | null;
+  p_thigh?: number | null;
+  p_hem?: number | null;
   description: string | null;
   square_object_id: string | null;
   updated_at: string;
   square_synced_at: string | null;
   square_deleted_at: string | null;
+  deleted_at: string | null;
 };
 
 const ITEM_COLUMNS = [
@@ -67,12 +73,23 @@ const ITEM_COLUMNS = [
   "m_chest",
   "m_length",
   "m_sleeve",
+  "p_waist",
+  "p_rise",
+  "p_inseam",
+  "p_thigh",
+  "p_hem",
   "description",
   "square_object_id",
   "updated_at",
   "square_synced_at",
   "square_deleted_at",
+  "deleted_at",
 ].join(",");
+
+const LEGACY_ITEM_COLUMNS = ITEM_COLUMNS
+  .split(",")
+  .filter((column) => !["p_waist", "p_rise", "p_inseam", "p_thigh", "p_hem"].includes(column))
+  .join(",");
 
 type DefaultStore = {
   id: string;
@@ -84,6 +101,12 @@ let defaultStorePromise: Promise<DefaultStore> | null = null;
 function rowToItem(row: ItemRow): Item {
   const hasMeasurements =
     row.m_shoulder !== null || row.m_chest !== null || row.m_length !== null || row.m_sleeve !== null;
+  const hasPantsMeasurements =
+    row.p_waist != null
+    || row.p_rise != null
+    || row.p_inseam != null
+    || row.p_thigh != null
+    || row.p_hem != null;
   return {
     id: row.item_id,
     storeId: row.store_id,
@@ -105,11 +128,21 @@ function rowToItem(row: ItemRow): Item {
           sleeveCm: row.m_sleeve,
         }
       : null,
+    pantsMeasurements: hasPantsMeasurements
+      ? {
+          waistCm: row.p_waist ?? null,
+          riseCm: row.p_rise ?? null,
+          inseamCm: row.p_inseam ?? null,
+          thighCm: row.p_thigh ?? null,
+          hemCm: row.p_hem ?? null,
+        }
+      : null,
     description: row.description,
     squareObjectId: row.square_object_id,
     updatedAt: row.updated_at,
     squareSyncedAt: row.square_synced_at,
     squareDeletedAt: row.square_deleted_at,
+    archivedAt: row.deleted_at,
   };
 }
 
@@ -121,6 +154,13 @@ type RepositoryErrorDetail = {
 
 function repositoryError(key: AppErrorKey, error: RepositoryErrorDetail | null): AppError {
   return new AppError(key, error);
+}
+
+function isMissingPantsMeasurementColumns(error: RepositoryErrorDetail | null): boolean {
+  const detail = `${error?.message ?? ""} ${error?.details ?? ""}`;
+  return error?.code === "42703"
+    || error?.code === "PGRST204"
+    || /p_(waist|rise|inseam|thigh|hem)/.test(detail);
 }
 
 function itemPersistenceError(error: RepositoryErrorDetail | null): AppError {
@@ -208,11 +248,37 @@ export function getDefaultCompanyName(): Promise<string> {
 }
 
 export async function listItems(): Promise<Item[]> {
-  const result = await getSupabase()
+  const supabase = getSupabase();
+  let result = await supabase
     .from("items")
     .select(ITEM_COLUMNS)
     .is("deleted_at", null)
     .order("updated_at", { ascending: false });
+  if (result.error && isMissingPantsMeasurementColumns(result.error)) {
+    result = await supabase
+      .from("items")
+      .select(LEGACY_ITEM_COLUMNS)
+      .is("deleted_at", null)
+      .order("updated_at", { ascending: false });
+  }
+  if (result.error) throw repositoryError("ITEM_LOAD", result.error);
+  return (result.data as unknown as ItemRow[]).map(rowToItem);
+}
+
+export async function listArchivedItems(): Promise<Item[]> {
+  const supabase = getSupabase();
+  let result = await supabase
+    .from("items")
+    .select(ITEM_COLUMNS)
+    .not("deleted_at", "is", null)
+    .order("deleted_at", { ascending: false });
+  if (result.error && isMissingPantsMeasurementColumns(result.error)) {
+    result = await supabase
+      .from("items")
+      .select(LEGACY_ITEM_COLUMNS)
+      .not("deleted_at", "is", null)
+      .order("deleted_at", { ascending: false });
+  }
   if (result.error) throw repositoryError("ITEM_LOAD", result.error);
   return (result.data as unknown as ItemRow[]).map(rowToItem);
 }
@@ -291,6 +357,8 @@ export type SquareListRefreshResult = {
   changed: number;
   unchanged: number;
   deleted: number;
+  soldOut: number;
+  archived: number;
   missing: number;
   syncedAt?: string;
 };
@@ -305,7 +373,11 @@ export async function refreshActiveItemsFromSquare(): Promise<SquareListRefreshR
   if (!response.ok || !result) {
     throw new AppError("SQUARE_LIST_REFRESH", result, result?.message);
   }
-  return result;
+  return {
+    ...result,
+    soldOut: result.soldOut ?? 0,
+    archived: result.archived ?? 0,
+  };
 }
 
 export async function refreshItemFromSquare(itemId: string): Promise<SquareItemRefresh> {
@@ -320,6 +392,29 @@ export async function refreshItemFromSquare(itemId: string): Promise<SquareItemR
     throw new AppError("SQUARE_ITEM_REFRESH", result, result?.message);
   }
   return { ...result.item, syncedAt: result.syncedAt ?? new Date().toISOString() };
+}
+
+export type DeleteItemResult = {
+  squareDeleted: boolean;
+  archivedAt: string;
+};
+
+export async function deleteItem(itemId: string): Promise<DeleteItemResult> {
+  const response = await fetch(
+    `${WORKER_BASE_URL}/api/items/${encodeURIComponent(itemId)}/square`,
+    { method: "DELETE" },
+  );
+  const result = (await response.json().catch(() => null)) as
+    | (Partial<DeleteItemResult> & { message?: string })
+    | null;
+  if (
+    !response.ok
+    || typeof result?.squareDeleted !== "boolean"
+    || typeof result.archivedAt !== "string"
+  ) {
+    throw new AppError("ITEM_DELETE", result, result?.message);
+  }
+  return { squareDeleted: result.squareDeleted, archivedAt: result.archivedAt };
 }
 
 export async function deleteItemPhoto(itemId: string, itemPhotoId: string): Promise<void> {
@@ -374,7 +469,7 @@ export async function createItem(input: {
       category: input.category ?? null,
       square_category_id: input.categoryId ?? null,
     })
-    .select(ITEM_COLUMNS)
+    .select(LEGACY_ITEM_COLUMNS)
     .single();
   if (result.error || !result.data) throw itemPersistenceError(result.error);
   return rowToItem(result.data as unknown as ItemRow);
@@ -399,6 +494,15 @@ export async function saveItem(item: Item): Promise<string> {
       m_chest: item.measurements?.chestCm ?? null,
       m_length: item.measurements?.lengthCm ?? null,
       m_sleeve: item.measurements?.sleeveCm ?? null,
+      ...(item.pantsMeasurements
+        ? {
+            p_waist: item.pantsMeasurements.waistCm,
+            p_rise: item.pantsMeasurements.riseCm,
+            p_inseam: item.pantsMeasurements.inseamCm,
+            p_thigh: item.pantsMeasurements.thighCm,
+            p_hem: item.pantsMeasurements.hemCm,
+          }
+        : {}),
       description: item.description,
       updated_at: updatedAt,
     })
@@ -439,13 +543,14 @@ export async function markItemSquareSynced(itemId: string, description: string):
   return syncedAt;
 }
 
-export async function archiveItem(itemId: string): Promise<void> {
+export async function archiveItem(itemId: string): Promise<string> {
   const now = new Date().toISOString();
   const result = await getSupabase()
     .from("items")
     .update({ deleted_at: now, updated_at: now })
     .eq("item_id", itemId);
   if (result.error) throw repositoryError("ITEM_ARCHIVE", result.error);
+  return now;
 }
 
 // Square登録に失敗した新規商品だけを完全破棄する。Square IDが付いた商品は誤って

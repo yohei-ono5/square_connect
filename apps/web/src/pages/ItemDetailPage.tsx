@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { CONDITION_LABELS, GENDER_LABELS, buildDescription, type Condition, type Gender } from "@square-connect/shared";
 import {
   calculateMeasurements,
@@ -59,6 +59,14 @@ const MEASURE_ROWS: { label: string; key: "lengthCm" | "chestCm" | "shoulderCm" 
   { label: "袖丈", key: "sleeveCm", lineKey: "sleeve" },
 ];
 type MeasurementKey = (typeof MEASURE_ROWS)[number]["key"];
+const PANTS_MEASURE_ROWS = [
+  { label: "ウエスト", key: "waistCm" },
+  { label: "股上", key: "riseCm" },
+  { label: "股下", key: "inseamCm" },
+  { label: "もも周り", key: "thighCm" },
+  { label: "裾周り", key: "hemCm" },
+] as const;
+type PantsMeasurementKey = (typeof PANTS_MEASURE_ROWS)[number]["key"];
 type AutoMeasureResult = {
   points: MeasurePoints;
   measurements: ReturnType<typeof calculateMeasurements>;
@@ -77,6 +85,7 @@ function editableItemSignature(item: MockItem): string {
     size: item.size,
     condition: item.condition,
     measurements: item.measurements,
+    pantsMeasurements: item.pantsMeasurements,
     description: item.description,
   });
 }
@@ -93,6 +102,7 @@ type EditableItemPatch = Pick<
   | "size"
   | "condition"
   | "measurements"
+  | "pantsMeasurements"
   | "description"
   | "measurePoints"
 >;
@@ -109,6 +119,7 @@ function editableItemPatch(item: MockItem): EditableItemPatch {
     size: item.size,
     condition: item.condition,
     measurements: item.measurements ? { ...item.measurements } : null,
+    pantsMeasurements: item.pantsMeasurements ? { ...item.pantsMeasurements } : null,
     description: item.description,
     measurePoints: item.measurePoints
       ? Object.fromEntries(
@@ -125,6 +136,7 @@ function midpoint(a: { x: number; y: number }, b: { x: number; y: number }) {
 export function ItemDetailPage() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
+  const navigate = useNavigate();
   const navigationNotice = (location.state as { notice?: string } | null)?.notice;
   const {
     getItem,
@@ -137,6 +149,7 @@ export function ItemDetailPage() {
     refreshItemFromSquare,
     markSquareSynced,
     addPhoto,
+    deleteItem,
     isMgmtNoTaken,
     items,
     squareCategories,
@@ -152,6 +165,8 @@ export function ItemDetailPage() {
   const [measuring, setMeasuring] = useState(false);
   const [detected, setDetected] = useState<boolean | null>(null);
   const [autoMeasureResult, setAutoMeasureResult] = useState<AutoMeasureResult | null>(null);
+  const [measurementKind, setMeasurementKind] = useState<"tops" | "pants">("tops");
+  const [measurementSwitchTarget, setMeasurementSwitchTarget] = useState<"tops" | "pants" | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [savingAction, setSavingAction] = useState<"draft" | "square" | null>(null);
   const [refreshingSquare, setRefreshingSquare] = useState(false);
@@ -161,6 +176,9 @@ export function ItemDetailPage() {
   const [pendingPhotoDeletionIds, setPendingPhotoDeletionIds] = useState<string[]>([]);
   const [photoDeleteCandidateId, setPhotoDeleteCandidateId] = useState<string | null>(null);
   const [descriptionCopyState, setDescriptionCopyState] = useState<"idle" | "copied" | "error">("idle");
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deletingItem, setDeletingItem] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [customSizeSelected, setCustomSizeSelected] = useState(false);
   const [savedBaseline, setSavedBaseline] = useState<{
     itemId: string;
@@ -256,6 +274,15 @@ export function ItemDetailPage() {
       item?.photos.filter((photo) => photo.pendingDelete).map((photo) => photo.id) ?? [],
     );
     setPhotoDeleteCandidateId(null);
+    if (item) {
+      const hasPantsMeasurements = Object.values(item.pantsMeasurements ?? {}).some(
+        (value) => value != null,
+      );
+      const looksLikePants = /パンツ|デニム|ジーンズ|スラックス|ショーツ|ボトム/.test(
+        item.category ?? "",
+      );
+      setMeasurementKind(hasPantsMeasurements || looksLikePants ? "pants" : "tops");
+    }
   }, [item?.id]);
 
   useEffect(() => {
@@ -363,6 +390,26 @@ export function ItemDetailPage() {
       setSaveError(toUserErrorMessage(error, "SQUARE_ITEM_REFRESH"));
     } finally {
       setRefreshingSquare(false);
+    }
+  }
+
+  async function handleDeleteItem() {
+    if (!id || deletingItem || saving || refreshingSquare) return;
+    setDeletingItem(true);
+    setDeleteError(null);
+    try {
+      const result = await deleteItem(id);
+      navigate("/archives", {
+        replace: true,
+        state: {
+          notice: result.squareDeleted
+            ? "Squareの商品を削除し、アーカイブへ移動しました"
+            : "商品をアーカイブへ移動しました",
+        },
+      });
+    } catch (error) {
+      setDeleteError(toUserErrorMessage(error, "ITEM_DELETE"));
+      setDeletingItem(false);
     }
   }
 
@@ -573,6 +620,52 @@ export function ItemDetailPage() {
     updateItem(id, { measurements: { ...currentMeasurements, [key]: value } });
   }
 
+  function updatePantsMeasurement(key: PantsMeasurementKey, rawValue: string) {
+    if (!id) return;
+    const currentMeasurements = currentItem.pantsMeasurements ?? {
+      waistCm: null,
+      riseCm: null,
+      inseamCm: null,
+      thighCm: null,
+      hemCm: null,
+    };
+    if (rawValue === "") {
+      updateItem(id, { pantsMeasurements: { ...currentMeasurements, [key]: null } });
+      return;
+    }
+    const value = Number(rawValue);
+    if (!Number.isFinite(value) || value < 0 || value > 300) return;
+    updateItem(id, { pantsMeasurements: { ...currentMeasurements, [key]: value } });
+  }
+
+  function requestMeasurementKind(nextKind: "tops" | "pants") {
+    if (nextKind === measurementKind) return;
+    const oppositeMeasurements = nextKind === "pants"
+      ? currentItem.measurements
+      : currentItem.pantsMeasurements;
+    const hasOppositeMeasurements = Object.values(oppositeMeasurements ?? {}).some(
+      (value) => value != null,
+    );
+    if (hasOppositeMeasurements) {
+      setMeasurementSwitchTarget(nextKind);
+      return;
+    }
+    setMeasurementKind(nextKind);
+  }
+
+  function confirmMeasurementKindSwitch() {
+    if (!id || !measurementSwitchTarget) return;
+    if (measurementSwitchTarget === "pants") {
+      updateItem(id, { measurements: null, measurePoints: undefined });
+      setAutoMeasureResult(null);
+      setDetected(null);
+    } else {
+      updateItem(id, { pantsMeasurements: null });
+    }
+    setMeasurementKind(measurementSwitchTarget);
+    setMeasurementSwitchTarget(null);
+  }
+
   function updateMeasurePoint(key: MeasurePointKey, clientX: number, clientY: number, element: HTMLDivElement) {
     if (!id) return;
     const rect = element.getBoundingClientRect();
@@ -747,6 +840,26 @@ export function ItemDetailPage() {
 
       {tab === "measure" && (
         <div className="content">
+          <div className="measure-kind-tabs" role="group" aria-label="採寸する商品の種類">
+            <button
+              type="button"
+              className={`measure-kind-tab ${measurementKind === "tops" ? "active" : ""}`}
+              onClick={() => requestMeasurementKind("tops")}
+              aria-pressed={measurementKind === "tops"}
+            >
+              トップス
+            </button>
+            <button
+              type="button"
+              className={`measure-kind-tab ${measurementKind === "pants" ? "active" : ""}`}
+              onClick={() => requestMeasurementKind("pants")}
+              aria-pressed={measurementKind === "pants"}
+            >
+              パンツ
+            </button>
+          </div>
+          {measurementKind === "tops" ? (
+            <>
           <p className="field-heading">手動入力</p>
           <p className="hint" style={{ marginTop: 0 }}>
             写真がなくても入力・保存できます。測っていない項目は空欄のままで構いません。
@@ -917,6 +1030,42 @@ export function ItemDetailPage() {
                 自動入力は参考値です。反映後も手動入力欄の修正を優先してください。
                 {detected !== null && (detected ? " 写真上の点も調整できます。" : " 検出できなかった場合は手動入力を使用してください。")}
               </p>
+            </>
+          )}
+            </>
+          ) : (
+            <>
+              <p className="field-heading">パンツの寸法</p>
+              <p className="hint" style={{ marginTop: 0 }}>
+                写真がなくても入力・保存できます。測っていない項目は空欄のままで構いません。
+              </p>
+              <table className="measure-table manual-measure-table">
+                <tbody>
+                  {PANTS_MEASURE_ROWS.map(({ label, key }) => (
+                    <tr key={key}>
+                      <td style={{ color: "var(--text-secondary)" }}>
+                        <label htmlFor={`pants-measurement-${key}`}>{label}</label>
+                      </td>
+                      <td style={{ textAlign: "right" }}>
+                        <input
+                          id={`pants-measurement-${key}`}
+                          className="input"
+                          style={{ width: 100, textAlign: "right", display: "inline-block" }}
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          max="300"
+                          step="0.1"
+                          value={currentItem.pantsMeasurements?.[key] ?? ""}
+                          onChange={(event) => updatePantsMeasurement(key, event.target.value)}
+                        />{" "}
+                        cm
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="hint">0〜300cmの範囲で、0.1cm単位まで入力できます。</p>
             </>
           )}
         </div>
@@ -1155,6 +1304,19 @@ export function ItemDetailPage() {
       {saveError && <p className="form-error" style={{ margin: "0 16px 12px" }}>{saveError}</p>}
       {navigationNotice && <p className="form-error" style={{ margin: "0 16px 12px" }}>{navigationNotice}</p>}
       {toast && <p className="toast">{toast}</p>}
+      <div className="content item-delete-section">
+        <button
+          type="button"
+          className="btn btn-danger btn-block"
+          onClick={() => {
+            setDeleteError(null);
+            setDeleteDialogOpen(true);
+          }}
+          disabled={saving || refreshingSquare || deletingItem}
+        >
+          商品を削除
+        </button>
+      </div>
       {photoDeleteCandidateId && (
         <div className="dialog-backdrop" role="presentation">
           <div className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="photo-delete-title">
@@ -1171,6 +1333,85 @@ export function ItemDetailPage() {
               </button>
               <button type="button" className="btn btn-primary" onClick={confirmPhotoDeletion}>
                 削除予定にする
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {deleteDialogOpen && (
+        <div
+          className="dialog-backdrop"
+          role="presentation"
+          onMouseDown={() => {
+            if (!deletingItem) setDeleteDialogOpen(false);
+          }}
+        >
+          <div
+            className="dialog-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="item-delete-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <h2 className="dialog-title" id="item-delete-title">この商品を削除しますか？</h2>
+            <p className="dialog-message">
+              {currentItem.squareObjectId
+                ? "Square側の商品も削除し、アーカイブへ移動します。"
+                : "Squareには未登録のため、アプリ側でアーカイブへ移動します。"}
+            </p>
+            <p className="dialog-note">
+              写真原本は保持されます。{hasUnsavedChanges ? "保存していない変更は反映されません。" : ""}
+            </p>
+            {deleteError && <p className="form-error" role="alert">{deleteError}</p>}
+            <div className="dialog-actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setDeleteDialogOpen(false)}
+                disabled={deletingItem}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                className="btn btn-delete-solid"
+                onClick={handleDeleteItem}
+                disabled={deletingItem}
+              >
+                {deletingItem
+                  ? "削除中…"
+                  : currentItem.squareObjectId ? "Squareとアプリから削除" : "商品を削除"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {measurementSwitchTarget && (
+        <div
+          className="dialog-backdrop"
+          role="presentation"
+          onMouseDown={() => setMeasurementSwitchTarget(null)}
+        >
+          <div
+            className="dialog-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="measurement-kind-switch-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <h2 className="dialog-title" id="measurement-kind-switch-title">
+              {measurementSwitchTarget === "pants" ? "パンツ寸法へ切り替えますか？" : "トップス寸法へ切り替えますか？"}
+            </h2>
+            <p className="dialog-message">
+              入力済みの{measurementSwitchTarget === "pants" ? "トップス" : "パンツ"}寸法は削除されます。
+            </p>
+            <p className="dialog-note">この操作は「下書き保存」を押すまで確定しません。</p>
+            <div className="dialog-actions">
+              <button type="button" className="btn" onClick={() => setMeasurementSwitchTarget(null)}>
+                キャンセル
+              </button>
+              <button type="button" className="btn btn-primary" onClick={confirmMeasurementKindSwitch}>
+                寸法を切り替える
               </button>
             </div>
           </div>

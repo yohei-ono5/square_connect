@@ -249,6 +249,33 @@ export async function deleteCatalogImage(
   }
 }
 
+export async function deleteCatalogItem(
+  config: SquareConfig,
+  squareObjectId: string,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  if (!config.accessToken) throw new Error("SQUARE_ACCESS_TOKEN is not configured");
+  try {
+    await squareRequest<{ deleted_object_ids?: string[] }>(
+      config,
+      `/v2/catalog/object/${encodeURIComponent(squareObjectId)}`,
+      undefined,
+      fetcher,
+      "DELETE",
+    );
+  } catch (error) {
+    // Squareでの削除後にアプリ側の保存だけ失敗した場合でも再実行できるよう、
+    // 既に存在しない商品は削除済みとして扱う。
+    if (
+      error instanceof SquareApiError
+      && (error.status === 404 || error.errors.some((detail) => detail.code === "NOT_FOUND"))
+    ) {
+      return;
+    }
+    throw error;
+  }
+}
+
 function mappedId(response: UpsertCatalogResponse, clientId: string): string | undefined {
   return response.id_mappings?.find((mapping) => mapping.client_object_id === clientId)?.object_id;
 }

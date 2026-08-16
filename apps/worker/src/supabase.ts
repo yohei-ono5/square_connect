@@ -28,6 +28,40 @@ export async function getItemSquareObjectId(
   return rows[0]?.square_object_id ?? null;
 }
 
+export type ActiveItemDeleteTarget = {
+  item_id: string;
+  square_object_id: string | null;
+};
+
+export async function getActiveItemDeleteTarget(
+  config: SupabaseConfig,
+  itemId: string,
+): Promise<ActiveItemDeleteTarget | null> {
+  const response = await supabaseRequest(
+    config,
+    `items?item_id=eq.${encodeURIComponent(itemId)}&deleted_at=is.null&select=item_id,square_object_id&limit=1`,
+  );
+  const rows = (await response.json()) as ActiveItemDeleteTarget[];
+  return rows[0] ?? null;
+}
+
+export async function archiveDeletedItem(
+  config: SupabaseConfig,
+  itemId: string,
+  archivedAt: string,
+  squareDeleted: boolean,
+): Promise<void> {
+  await supabaseRequest(config, `items?item_id=eq.${encodeURIComponent(itemId)}&deleted_at=is.null`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      deleted_at: archivedAt,
+      updated_at: archivedAt,
+      ...(squareDeleted ? { square_deleted_at: archivedAt, square_synced_at: archivedAt } : {}),
+    }),
+  });
+}
+
 export type ActiveSquareItem = {
   square_object_id: string;
   square_variation_id: string | null;
@@ -187,6 +221,7 @@ export type SquareItemPatch = {
   square_synced_at: string;
   square_deleted_at: string | null;
   updated_at?: string;
+  deleted_at?: string;
 };
 
 export async function updateItemBySquareId(

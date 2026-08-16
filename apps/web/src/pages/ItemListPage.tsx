@@ -7,6 +7,7 @@ import {
   sortParentCategoriesForRegistration,
 } from "../lib/categorySorting";
 import { toUserErrorMessage } from "../lib/appError";
+import { ItemListTabs } from "../components/ItemListTabs";
 
 type SortKey = "mgmtNoAsc" | "mgmtNoDesc" | "priceAsc" | "priceDesc" | "title";
 type CategoryOption = Pick<SquareCategory, "id" | "name" | "parentName">;
@@ -57,6 +58,9 @@ export function ItemListPage() {
     itemsLoading,
     itemsError,
     reloadItems,
+    reloadArchivedItems,
+    archivedItems,
+    archivedItemsLoading,
     archiveItem,
     refreshActiveItemsFromSquare,
     squareCategories,
@@ -83,13 +87,13 @@ export function ItemListPage() {
 
   useEffect(() => {
     const handleFocus = () => {
-      void reloadItems().catch((error: unknown) => {
+      void Promise.all([reloadItems(), reloadArchivedItems()]).catch((error: unknown) => {
         console.error("Item list refresh on focus failed", error);
       });
     };
     window.addEventListener("focus", handleFocus);
     return () => window.removeEventListener("focus", handleFocus);
-  }, [reloadItems]);
+  }, [reloadArchivedItems, reloadItems]);
 
   const parentCategories = useMemo(
     () => sortParentCategoriesForRegistration(squareCategories ?? [], items),
@@ -199,6 +203,20 @@ export function ItemListPage() {
         setSquareRefreshNotice("Square登録済みの更新対象商品はありません");
         return;
       }
+      if (result.archived > 0) {
+        const reasons = [
+          ...(result.soldOut > 0 ? [`売切 ${result.soldOut}件`] : []),
+          ...(result.deleted > 0 ? [`Squareで削除済み ${result.deleted}件`] : []),
+        ];
+        const extras = [
+          ...(result.changed > result.archived ? [`ほか${result.changed - result.archived}件を更新`] : []),
+          ...(result.missing > 0 ? [`${result.missing}件がSquareで見つかりません`] : []),
+        ];
+        setSquareRefreshNotice(
+          `${result.archived}件を自動でアーカイブしました（${reasons.join("、")}）${extras.length > 0 ? `。${extras.join("、")}` : ""}`,
+        );
+        return;
+      }
       if (result.changed === 0) {
         const details = [
           `${result.unchanged}件に差分なし`,
@@ -225,7 +243,7 @@ export function ItemListPage() {
   return (
     <div className="screen">
       <div className="header">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <div className="item-list-header-row">
           <h1 className="item-list-title">
             {companyName && <span className="item-list-company-name">{companyName}</span>}
             <span>商品一覧</span>
@@ -265,6 +283,11 @@ export function ItemListPage() {
       </div>
 
       <div className="content" style={{ paddingBottom: 0 }}>
+        <ItemListTabs
+          activeCount={items.length}
+          archivedCount={archivedItems.length}
+          archivedCountLoading={archivedItemsLoading}
+        />
         {navigationNotice?.notice && (
           <p
             className={`list-notice ${navigationNotice.noticeType === "warning" ? "list-notice-warning" : ""}`}
