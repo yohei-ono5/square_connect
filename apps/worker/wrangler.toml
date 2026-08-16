@@ -7,6 +7,7 @@ keep_vars = true
 
 [vars]
 SQUARE_ENV = "production"
+SQUARE_WEBHOOK_NOTIFICATION_URL = "https://square-connect.n-pr.workers.dev/api/webhooks/square"
 SUPABASE_URL = "https://gxsoswtazayaqggkvklr.supabase.co"
 
 [[r2_buckets]]
