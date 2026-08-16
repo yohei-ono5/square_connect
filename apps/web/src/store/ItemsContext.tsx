@@ -81,7 +81,7 @@ type ItemsContextValue = {
   syncPhotosToSquare: (id: string) => Promise<PhotoSquareSyncResult>;
   addPhoto: (id: string, role: PhotoRole, file: File) => Promise<void>;
   refreshActiveItemsFromSquare: () => Promise<SquareListRefreshResult>;
-  refreshItemFromSquare: (id: string) => Promise<void>;
+  refreshItemFromSquare: (id: string) => Promise<{ archived: boolean }>;
   markSquareSynced: (id: string, description: string) => Promise<void>;
   getMgmtNoUsage: (mgmtNo: string, excludeId?: string) => "active" | "archived" | null;
   squareCategories: SquareCategory[] | null;
@@ -369,16 +369,12 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
       },
       refreshItemFromSquare: async (id) => {
         const latest = await refreshStoredItemFromSquare(id);
+        if (latest.isDeleted) {
+          await Promise.all([reloadItems(), reloadArchivedItems()]);
+          return { archived: true };
+        }
         setItems((prev) => prev.map((item) => {
           if (item.id !== id) return item;
-          if (latest.isDeleted) {
-            return {
-              ...item,
-              ...(latest.changed ? { updatedAt: latest.syncedAt } : {}),
-              squareSyncedAt: latest.syncedAt,
-              squareDeletedAt: latest.syncedAt,
-            };
-          }
           return {
             ...item,
             ...(latest.mgmtNo !== undefined ? { mgmtNo: latest.mgmtNo } : {}),
@@ -392,13 +388,7 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
             squareDeletedAt: null,
           };
         }));
-        if (latest.isDeleted) {
-          throw new AppError(
-            "SQUARE_ITEM_REFRESH",
-            undefined,
-            "Square側ではこの商品が削除されています。",
-          );
-        }
+        return { archived: false };
       },
       markSquareSynced: async (id, description) => {
         const syncedAt = await markItemSquareSynced(id, description);

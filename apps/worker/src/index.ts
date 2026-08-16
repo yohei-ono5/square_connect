@@ -13,7 +13,6 @@ import {
   retrieveInventoryCount,
   retrieveSquareItem,
   SquareApiError,
-  searchChangedSquareItems,
   setInventoryPhysicalCount,
   updateItemInSquare,
   uploadCatalogImage,
@@ -28,7 +27,6 @@ import {
   getItemIdBySquareObjectId,
   getItemPhoto,
   getItemSquareObjectId,
-  getLastCatalogUpdatedAt,
   listActiveSquareItems,
   listAllItemPhotos,
   listItemPhotos,
@@ -476,6 +474,60 @@ type InventoryCountUpdatedEvent = {
   };
 };
 
+async function syncCatalogWebhook(
+  env: Bindings,
+  event: CatalogVersionUpdatedEvent,
+  catalogUpdatedAt: string,
+): Promise<void> {
+  const database = supabaseConfig(env);
+  const activeItems = await listActiveSquareItems(database);
+  const currentItems = new Map(activeItems.map((item) => [item.square_object_id, item]));
+  const snapshots = activeItems.length > 0
+    ? await batchRetrieveSquareItems(
+        squareConfig(env),
+        activeItems.map((item) => item.square_object_id),
+      )
+    : [];
+  const changedSnapshots = snapshots.filter((snapshot) => {
+    const currentItem = currentItems.get(snapshot.squareObjectId);
+    return currentItem ? hasSquareSnapshotChanged(currentItem, snapshot) : false;
+  });
+  const syncedAt = new Date().toISOString();
+
+  // catalog.version.updatedには変更商品IDが含まれない。Squareカタログ全体を
+  // 過去分から走査せず、システムで管理中の商品だけを一括取得して比較する。
+  for (let offset = 0; offset < changedSnapshots.length; offset += 3) {
+    await Promise.all(changedSnapshots.slice(offset, offset + 3).map(async (snapshot) => {
+      if (snapshot.isDeleted) {
+        const itemId = await getItemIdBySquareObjectId(database, snapshot.squareObjectId);
+        if (itemId) await deleteStoredItemPhotos(env, itemId);
+      }
+      await updateItemBySquareId(
+        database,
+        snapshot.squareObjectId,
+        snapshot.isDeleted
+          ? {
+              square_version: snapshot.version,
+              square_synced_at: syncedAt,
+              square_deleted_at: catalogUpdatedAt,
+              deleted_at: syncedAt,
+              updated_at: syncedAt,
+            }
+          : squareSnapshotPatch(snapshot, syncedAt, true),
+      );
+    }));
+  }
+
+  await saveCatalogUpdatedAt(database, event.merchant_id as string, catalogUpdatedAt);
+  await recordWebhookEvent(database, event.event_id as string, "catalog.version.updated");
+  console.log("Square catalog webhook synced", {
+    eventId: event.event_id,
+    targeted: activeItems.length,
+    changed: changedSnapshots.length,
+    deleted: changedSnapshots.filter((snapshot) => snapshot.isDeleted).length,
+  });
+}
+
 app.post("/api/webhooks/square", async (c) => {
   const rawBody = await c.req.text();
   const isValid = await verifySquareWebhookSignature(
@@ -553,49 +605,12 @@ app.post("/api/webhooks/square", async (c) => {
     return c.json({ error: "invalid_event" }, 400);
   }
 
-  const database = supabaseConfig(c.env);
-  try {
-    const beginTime = (await getLastCatalogUpdatedAt(database, merchantId)) ?? "1970-01-01T00:00:00Z";
-    const changedItems = await searchChangedSquareItems(
-      { accessToken: c.env.SQUARE_ACCESS_TOKEN, environment: c.env.SQUARE_ENV },
-      beginTime,
-    );
-    const syncedAt = new Date().toISOString();
-    for (let offset = 0; offset < changedItems.length; offset += 3) {
-      await Promise.all(changedItems.slice(offset, offset + 3).map(async (item) => {
-        if (item.isDeleted) {
-          const itemId = await getItemIdBySquareObjectId(database, item.squareObjectId);
-          if (itemId) await deleteStoredItemPhotos(c.env, itemId);
-        }
-        await updateItemBySquareId(database, item.squareObjectId, item.isDeleted
-          ? {
-              square_version: item.version,
-              square_synced_at: syncedAt,
-              square_deleted_at: catalogUpdatedAt,
-              deleted_at: syncedAt,
-              updated_at: syncedAt,
-            }
-          : {
-              ...(item.mgmtNo ? { mgmt_no: item.mgmtNo } : {}),
-              ...(item.title ? { title: item.title } : {}),
-              ...(item.price !== undefined ? { price: item.price } : {}),
-              description: item.description ?? null,
-              ...(item.squareVariationId ? { square_variation_id: item.squareVariationId } : {}),
-              square_version: item.version,
-              square_synced_at: syncedAt,
-              square_deleted_at: null,
-              updated_at: syncedAt,
-            },
-        );
-      }));
-    }
-    await saveCatalogUpdatedAt(database, merchantId, catalogUpdatedAt);
-    await recordWebhookEvent(database, eventId, event.type);
-    return c.json({ ok: true, syncedItems: changedItems.length });
-  } catch (error) {
-    console.error("Square webhook sync failed", error);
-    return c.json({ error: "sync_failed" }, 500);
-  }
+  c.executionCtx.waitUntil(
+    syncCatalogWebhook(c.env, event as CatalogVersionUpdatedEvent, catalogUpdatedAt).catch((error) => {
+      console.error("Square catalog webhook background sync failed", error);
+    }),
+  );
+  return c.json({ ok: true, accepted: true });
 });
 
 app.post("/api/items/:id/register-to-square", async (c) => {
@@ -842,7 +857,44 @@ app.post("/api/items/:id/sync-from-square", async (c) => {
 
     // Supabaseに保存済みのSquare商品IDだけを取得対象にし、SKU検索による別商品の
     // 誤更新を避ける。
-    const catalogSnapshot = await retrieveSquareItem(squareConfig(c.env), squareObjectId);
+    let catalogSnapshot: SquareItemSnapshot;
+    try {
+      catalogSnapshot = await retrieveSquareItem(squareConfig(c.env), squareObjectId);
+    } catch (error) {
+      // RetrieveCatalogObjectは削除済み商品を404で返す。通信失敗として扱わず、
+      // Webhookを取りこぼした場合の手動復旧として画像削除とアーカイブを行う。
+      if (!(error instanceof SquareApiError) || error.status !== 404) throw error;
+      const archivedAt = new Date().toISOString();
+      await deleteStoredItemPhotos(c.env, itemId);
+      await archiveDeletedItem(database, itemId, archivedAt, true);
+      return c.json({
+        item: {
+          squareObjectId,
+          isDeleted: true,
+          description: null,
+          categoryId: null,
+          archived: true,
+        },
+        changed: true,
+        syncedAt: archivedAt,
+      });
+    }
+    if (catalogSnapshot.isDeleted) {
+      const archivedAt = new Date().toISOString();
+      await deleteStoredItemPhotos(c.env, itemId);
+      await archiveDeletedItem(database, itemId, archivedAt, true);
+      return c.json({
+        item: {
+          squareObjectId,
+          isDeleted: true,
+          description: null,
+          categoryId: null,
+          archived: true,
+        },
+        changed: true,
+        syncedAt: archivedAt,
+      });
+    }
     const inventoryCount = !catalogSnapshot.isDeleted && catalogSnapshot.squareVariationId
       ? await retrieveInventoryCount(
           squareConfig(c.env),
@@ -863,6 +915,7 @@ app.post("/api/items/:id/sync-from-square", async (c) => {
       item: {
         squareObjectId: snapshot.squareObjectId,
         isDeleted: snapshot.isDeleted,
+        archived: false,
         ...(snapshot.mgmtNo ? { mgmtNo: snapshot.mgmtNo } : {}),
         ...(snapshot.title ? { title: snapshot.title } : {}),
         ...(snapshot.price !== undefined ? { price: snapshot.price } : {}),

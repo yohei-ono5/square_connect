@@ -212,6 +212,10 @@ Cloudflare Workerの変数`SQUARE_LOCATION_ID`へ対象店舗IDを設定する�
 Square側の商品変更は`catalog.version.updated`、在庫変更は`inventory.count.updated` Webhookを
 `POST /api/webhooks/square`で受信する。商品削除と対象店舗の在庫0を検出した商品は
 自動でアーカイブし、在庫変更では通知対象の商品だけをSupabaseへ反映する。
+`catalog.version.updated`は署名と通知内容を確認した時点でSquareへ`200 OK`を返し、
+実際の同期はCloudflare Workerの`waitUntil`で続行する。カタログ全件は走査せず、
+システムで管理中の商品IDだけをSquareへ一括照会して変更を比較する。これにより、
+SquareのWebhook応答期限によるタイムアウトと同じ通知の大量再送を避ける。
 利用前に以下を行う。
 
 1. `supabase/migrations/0001_init.sql`、`0002_item_photos_square_image.sql`、
@@ -250,7 +254,9 @@ Square側の編集はWebhookでSupabaseへ反映する。ブラウザへ戻っ�
 最新情報を自動取得する（連続取得を避けるため30秒間隔）。商品詳細の
 「Squareの最新情報を取得」から手動更新することもできる。同期エラー履歴の表示と定期照合は
 未実装である。自動取得が一時的に失敗した場合は、最後に取得できた商品情報と最終確認日時を
-維持し、エンドユーザーにはエラーを表示しない。手動更新が失敗した場合はエラーコードを表示する。
+維持し、エンドユーザーにはエラーを表示しない。手動更新でSquareから商品削除済みの`404`が
+返った場合は通信エラーにせず、その商品を自動アーカイブしてR2の写真を削除する。
+それ以外の手動更新失敗ではエラーコードを表示する。
 
 Square登録済み商品の同期済み在庫数が0の場合は、商品一覧の商品名横に`売切`バッジを表示する。
 `inventory.count.updated`を受信すると対象店舗の現在庫をSquareへ再照会し、在庫数0なら売切として

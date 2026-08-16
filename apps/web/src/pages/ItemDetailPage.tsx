@@ -305,6 +305,13 @@ export function ItemDetailPage() {
       automaticSquareRefreshRef.current = { squareObjectId, requestedAt: Date.now() };
       setRefreshingSquare(true);
       refreshItemFromSquare(id)
+        .then(({ archived }) => {
+          if (!archived) return;
+          navigate("/archives", {
+            replace: true,
+            state: { notice: "Squareで削除済みの商品をアーカイブしました" },
+          });
+        })
         .catch((error: unknown) => {
           // 自動確認の一時的な失敗では、最後に取得できた商品情報と確認日時を
           // そのまま表示する。エンドユーザーには通知せず、開発者向けログだけを残す。
@@ -330,6 +337,7 @@ export function ItemDetailPage() {
     refreshItemFromSquare,
     refreshingSquare,
     hasLocalPhotoDeletionChanges,
+    navigate,
   ]);
 
   if (!item && itemsLoading) {
@@ -384,7 +392,14 @@ export function ItemDetailPage() {
     setRefreshingSquare(true);
     setSaveError(null);
     try {
-      await refreshItemFromSquare(id);
+      const { archived } = await refreshItemFromSquare(id);
+      if (archived) {
+        navigate("/archives", {
+          replace: true,
+          state: { notice: "Squareで削除済みの商品をアーカイブしました" },
+        });
+        return;
+      }
       showToast("Squareの最新情報を取得しました");
     } catch (error) {
       setSaveError(toUserErrorMessage(error, "SQUARE_ITEM_REFRESH"));
