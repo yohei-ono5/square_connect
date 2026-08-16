@@ -29,5 +29,7 @@ describe("appError", () => {
   it("formats validation messages without logging", () => {
     expect(codedUserMessage("ITEM_SKU_DUPLICATE"))
       .toContain("ERR-ITEM-001");
+    expect(codedUserMessage("ITEM_SKU_PREVIOUSLY_USED"))
+      .toBe("この商品番号（SKU）は過去の商品で使用済みです。\nエラーコード：ERR-ITEM-001");
   });
 });

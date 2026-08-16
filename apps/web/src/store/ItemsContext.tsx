@@ -83,7 +83,7 @@ type ItemsContextValue = {
   refreshActiveItemsFromSquare: () => Promise<SquareListRefreshResult>;
   refreshItemFromSquare: (id: string) => Promise<void>;
   markSquareSynced: (id: string, description: string) => Promise<void>;
-  isMgmtNoTaken: (mgmtNo: string, excludeId?: string) => boolean;
+  getMgmtNoUsage: (mgmtNo: string, excludeId?: string) => "active" | "archived" | null;
   squareCategories: SquareCategory[] | null;
   categoriesLoading: boolean;
   categoriesError: string | null;
@@ -408,8 +408,16 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
       },
       // 手入力のSKUが商品一覧内で既に使われていないかの事前チェック（Square側の重複チェックとは別に、
       // ローカルの下書き同士の衝突もここで防ぐ）。
-      isMgmtNoTaken: (mgmtNo, excludeId) =>
-        items.some((it) => it.id !== excludeId && normalizeMgmtNo(it.mgmtNo) === normalizeMgmtNo(mgmtNo)),
+      getMgmtNoUsage: (mgmtNo, excludeId) => {
+        const normalized = normalizeMgmtNo(mgmtNo);
+        if (items.some((it) => it.id !== excludeId && normalizeMgmtNo(it.mgmtNo) === normalized)) {
+          return "active";
+        }
+        if (archivedItems.some((it) => it.id !== excludeId && normalizeMgmtNo(it.mgmtNo) === normalized)) {
+          return "archived";
+        }
+        return null;
+      },
       squareCategories,
       categoriesLoading,
       categoriesError,

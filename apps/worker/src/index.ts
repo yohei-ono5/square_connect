@@ -25,10 +25,12 @@ import {
   deleteItemPhoto,
   getActiveSquareItem,
   getActiveItemDeleteTarget,
+  getItemIdBySquareObjectId,
   getItemPhoto,
   getItemSquareObjectId,
   getLastCatalogUpdatedAt,
   listActiveSquareItems,
+  listAllItemPhotos,
   listItemPhotos,
   markItemPhotoDeleted,
   recordWebhookEvent,
@@ -278,6 +280,18 @@ async function syncItemPhotosToSquare(env: Bindings, itemId: string, squareObjec
     }
   }
   return { synced, deleted, failures };
+}
+
+async function deleteStoredItemPhotos(env: Bindings, itemId: string): Promise<number> {
+  const database = supabaseConfig(env);
+  // 写真単体の削除で論理削除済みになったR2原本も、商品削除時にはまとめて消す。
+  const photos = await listAllItemPhotos(database, itemId);
+  for (const photo of photos) {
+    // R2削除は同じキーで再実行できる。DB更新に失敗しても次回安全に再試行できる。
+    await env.ITEM_IMAGES.delete(photo.storage_path);
+    await markItemPhotoDeleted(database, itemId, photo.item_photo_id);
+  }
+  return photos.length;
 }
 
 app.post("/api/items/:id/photos", async (c) => {
@@ -547,9 +561,13 @@ app.post("/api/webhooks/square", async (c) => {
       beginTime,
     );
     const syncedAt = new Date().toISOString();
-    await Promise.all(
-      changedItems.map((item) =>
-        updateItemBySquareId(database, item.squareObjectId, item.isDeleted
+    for (let offset = 0; offset < changedItems.length; offset += 3) {
+      await Promise.all(changedItems.slice(offset, offset + 3).map(async (item) => {
+        if (item.isDeleted) {
+          const itemId = await getItemIdBySquareObjectId(database, item.squareObjectId);
+          if (itemId) await deleteStoredItemPhotos(c.env, itemId);
+        }
+        await updateItemBySquareId(database, item.squareObjectId, item.isDeleted
           ? {
               square_version: item.version,
               square_synced_at: syncedAt,
@@ -568,9 +586,9 @@ app.post("/api/webhooks/square", async (c) => {
               square_deleted_at: null,
               updated_at: syncedAt,
             },
-        ),
-      ),
-    );
+        );
+      }));
+    }
     await saveCatalogUpdatedAt(database, merchantId, catalogUpdatedAt);
     await recordWebhookEvent(database, eventId, event.type);
     return c.json({ ok: true, syncedItems: changedItems.length });
@@ -794,9 +812,10 @@ app.delete("/api/items/:id/square", async (c) => {
       await deleteCatalogItem(squareConfig(c.env), target.square_object_id);
     }
 
+    const photosDeleted = await deleteStoredItemPhotos(c.env, itemId);
     const archivedAt = new Date().toISOString();
     await archiveDeletedItem(database, itemId, archivedAt, squareDeleted);
-    return c.json({ squareDeleted, archivedAt });
+    return c.json({ squareDeleted, archivedAt, photosDeleted });
   } catch (error) {
     if (error instanceof SquareApiError) {
       console.error("Square item deletion failed", error.status, error.errors);
