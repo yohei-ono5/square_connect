@@ -10,12 +10,13 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@square-connect/measure": "workspace:*",
+    "@square-connect/shared": "workspace:*",
+    "@supabase/supabase-js": "^2.45.0",
+    "onnxruntime-web": "^1.22.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^6.28.0",
-    "@supabase/supabase-js": "^2.45.0",
-    "@square-connect/shared": "workspace:*",
-    "@square-connect/measure": "workspace:*"
+    "react-router-dom": "^6.28.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",

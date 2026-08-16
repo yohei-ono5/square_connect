@@ -13,6 +13,44 @@ import {
   codedUserMessage,
   toUserErrorMessage,
 } from "../lib/appError";
+import {
+  removeBackgroundLocally,
+  type BackgroundRemovalMetrics,
+  type BackgroundRemovalStage,
+} from "../lib/backgroundRemoval";
+import {
+  removeSelectedBackgroundLocally,
+  type BackgroundSelectionPrompt,
+  type PromptedRemovalMetrics,
+  type PromptedRemovalStage,
+} from "../lib/promptedBackgroundRemoval";
+import { BackgroundSelectionDialog } from "../components/BackgroundSelectionDialog";
+
+type PhotoProcessingMetrics =
+  | ({ mode: "automatic" } & BackgroundRemovalMetrics)
+  | ({ mode: "selection" } & PromptedRemovalMetrics);
+
+type PhotoDraft = {
+  id: string;
+  originalFile: File;
+  selectedFile: File;
+  metrics: PhotoProcessingMetrics | null;
+};
+
+type PhotoProcessingStage = BackgroundRemovalStage | PromptedRemovalStage;
+
+const BACKGROUND_STAGE_LABELS: Record<PhotoProcessingStage, string> = {
+  preparing: "画像を準備中…",
+  "loading-model": "モデルを準備して切り抜き中…",
+  processing: "商品を切り抜き中…",
+  encoding: "指定した写真を解析中…",
+  segmenting: "囲んだ商品を切り抜き中…",
+  compositing: "白背景を作成中…",
+};
+
+function seconds(milliseconds: number): string {
+  return `${(milliseconds / 1000).toFixed(1)}秒`;
+}
 
 export function QuickRegisterPage() {
   const {
@@ -34,7 +72,10 @@ export function QuickRegisterPage() {
   const [parentCategoryName, setParentCategoryName] = useState("");
   const [category, setCategory] = useState("");
   const [categoryId, setCategoryId] = useState("");
-  const [photoFiles, setPhotoFiles] = useState<File[]>([]);
+  const [photoDrafts, setPhotoDrafts] = useState<PhotoDraft[]>([]);
+  const [processingPhotoId, setProcessingPhotoId] = useState<string | null>(null);
+  const [selectionPhotoId, setSelectionPhotoId] = useState<string | null>(null);
+  const [backgroundStage, setBackgroundStage] = useState<PhotoProcessingStage | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -55,14 +96,19 @@ export function QuickRegisterPage() {
     && title.trim().length > 0
     && price.trim().length > 0
     && inventoryCount.trim().length > 0
-    && !submitting;
+    && !submitting
+    && processingPhotoId === null;
+  const photoFiles = useMemo(() => photoDrafts.map((photo) => photo.selectedFile), [photoDrafts]);
   const photoPreviewUrls = useMemo(
-    () => photoFiles.map((file) => URL.createObjectURL(file)),
-    [photoFiles],
+    () => photoDrafts.map((photo) => ({
+      id: photo.id,
+      url: URL.createObjectURL(photo.selectedFile),
+    })),
+    [photoDrafts],
   );
 
   useEffect(() => () => {
-    photoPreviewUrls.forEach((url) => URL.revokeObjectURL(url));
+    photoPreviewUrls.forEach(({ url }) => URL.revokeObjectURL(url));
   }, [photoPreviewUrls]);
 
   useEffect(() => {
@@ -207,11 +253,82 @@ export function QuickRegisterPage() {
       }
     }
     setErrorMessage(null);
-    setPhotoFiles((current) => [...current, ...files]);
+    setPhotoDrafts((current) => [
+      ...current,
+      ...files.map((file) => ({
+        id: crypto.randomUUID(),
+        originalFile: file,
+        selectedFile: file,
+        metrics: null,
+      })),
+    ]);
   }
 
   function removePhoto(index: number) {
-    setPhotoFiles((current) => current.filter((_, photoIndex) => photoIndex !== index));
+    setPhotoDrafts((current) => current.filter((_, photoIndex) => photoIndex !== index));
+  }
+
+  function restoreOriginalPhoto(photoId: string) {
+    setPhotoDrafts((current) => current.map((photo) => photo.id === photoId
+      ? { ...photo, selectedFile: photo.originalFile, metrics: null }
+      : photo));
+  }
+
+  async function removePhotoBackground(photoId: string) {
+    if (processingPhotoId) return;
+    const target = photoDrafts.find((photo) => photo.id === photoId);
+    if (!target) return;
+    setProcessingPhotoId(photoId);
+    setBackgroundStage("preparing");
+    setErrorMessage(null);
+    try {
+      const result = await removeBackgroundLocally(target.originalFile, setBackgroundStage);
+      const validationMessage = validateSquareImage(result.file);
+      if (validationMessage) throw new Error(validationMessage);
+      setPhotoDrafts((current) => current.map((photo) => photo.id === photoId
+        ? { ...photo, selectedFile: result.file, metrics: { ...result.metrics, mode: "automatic" } }
+        : photo));
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error
+          ? `背景を白にできませんでした：${error.message}`
+          : "背景を白にできませんでした。元画像はそのまま使用できます。",
+      );
+    } finally {
+      setProcessingPhotoId(null);
+      setBackgroundStage(null);
+    }
+  }
+
+  async function removeSelectedPhotoBackground(photoId: string, prompt: BackgroundSelectionPrompt) {
+    if (processingPhotoId) return;
+    const target = photoDrafts.find((photo) => photo.id === photoId);
+    if (!target) return;
+    setSelectionPhotoId(null);
+    setProcessingPhotoId(photoId);
+    setBackgroundStage("preparing");
+    setErrorMessage(null);
+    try {
+      const result = await removeSelectedBackgroundLocally(
+        target.originalFile,
+        prompt,
+        setBackgroundStage,
+      );
+      const validationMessage = validateSquareImage(result.file);
+      if (validationMessage) throw new Error(validationMessage);
+      setPhotoDrafts((current) => current.map((photo) => photo.id === photoId
+        ? { ...photo, selectedFile: result.file, metrics: { ...result.metrics, mode: "selection" } }
+        : photo));
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error
+          ? `なぞり指定の背景処理に失敗しました：${error.message}`
+          : "なぞり指定の背景処理に失敗しました。元画像はそのまま使用できます。",
+      );
+    } finally {
+      setProcessingPhotoId(null);
+      setBackgroundStage(null);
+    }
   }
 
   function handleParentCategoryChange(nextParentName: string) {
@@ -369,8 +486,11 @@ export function QuickRegisterPage() {
               onChange={handlePhotoChange}
             />
             <div className="photo-grid">
-              {photoPreviewUrls.map((previewUrl, index) => (
-                <div key={previewUrl} className="photo-slot filled">
+              {photoPreviewUrls.map(({ id: photoId, url: previewUrl }, index) => {
+                const photo = photoDrafts[index];
+                const isProcessing = processingPhotoId === photoId;
+                return (
+                <div key={photoId} className="photo-slot filled quick-photo-slot">
                   <img src={previewUrl} alt={index === 0 ? "メイン写真" : `追加写真 ${index + 1}`} />
                   {index === 0 && <span className="photo-slot-label">メイン</span>}
                   <button
@@ -378,12 +498,53 @@ export function QuickRegisterPage() {
                     className="btn quick-photo-remove"
                     onClick={() => removePhoto(index)}
                     aria-label={`${index === 0 ? "メイン写真" : `追加写真 ${index + 1}`}を削除`}
+                    disabled={processingPhotoId !== null}
                   >
                     削除
                   </button>
+                  {isProcessing ? (
+                    <span className="quick-photo-processing">
+                      {backgroundStage ? BACKGROUND_STAGE_LABELS[backgroundStage] : "処理中…"}
+                    </span>
+                  ) : (
+                    <div className="quick-photo-actions">
+                      {photo?.metrics ? (
+                        <button
+                          type="button"
+                          className="btn quick-photo-background"
+                          onClick={() => restoreOriginalPhoto(photoId)}
+                        >
+                          元画像
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn quick-photo-background"
+                          onClick={() => removePhotoBackground(photoId)}
+                          disabled={processingPhotoId !== null}
+                        >
+                          自動白抜き
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn quick-photo-background"
+                        onClick={() => setSelectionPhotoId(photoId)}
+                        disabled={processingPhotoId !== null}
+                      >
+                        なぞり指定
+                      </button>
+                    </div>
+                  )}
                 </div>
-              ))}
-              <button type="button" className="photo-slot empty" onClick={() => fileInputRef.current?.click()}>
+                );
+              })}
+              <button
+                type="button"
+                className="photo-slot empty"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={processingPhotoId !== null}
+              >
                 <span>＋</span>
                 <span className="quick-photo-add-label">
                   {photoFiles.length === 0 ? "写真を選択" : "写真を追加"}
@@ -393,6 +554,25 @@ export function QuickRegisterPage() {
             <p className="hint">
               1枚目がメイン写真になります。JPEG・PJPEG・PNG・GIF（各15MB以下）に対応しています。
             </p>
+            <p className="hint">
+              白抜きは、この端末内で処理します。商品全体は「自動白抜き」、タグや部分アップは「なぞり指定」をお試しください。
+              初回だけモデルと処理プログラムを自動取得します（自動は約10MB、なぞり指定は追加で約20MB）。
+            </p>
+            {photoDrafts.some((photo) => photo.metrics) && (
+              <div className="background-removal-results" aria-label="背景処理の性能結果">
+                {photoDrafts.map((photo, index) => photo.metrics && (
+                  <p key={photo.id}>
+                    {index === 0 ? "メイン写真" : `追加写真 ${index + 1}`}：
+                    {photo.metrics.mode === "selection" ? "なぞり指定" : "自動"} 合計
+                    {seconds(photo.metrics.totalMs)}（{photo.metrics.backend.toUpperCase()}推論 
+                    {seconds(photo.metrics.mode === "selection"
+                      ? photo.metrics.encoderMs + photo.metrics.decoderMs
+                      : photo.metrics.inferenceMs)}、
+                    {photo.metrics.outputWidth}×{photo.metrics.outputHeight}px）
+                  </p>
+                ))}
+              </div>
+            )}
           </div>
         </section>
         <div className="footer-bar" style={{ padding: 0, border: "none" }}>
@@ -405,6 +585,16 @@ export function QuickRegisterPage() {
         </div>
         {errorMessage && <p className="form-error">{errorMessage}</p>}
       </form>
+      {selectionPhotoId && (() => {
+        const target = photoDrafts.find((photo) => photo.id === selectionPhotoId);
+        return target ? (
+          <BackgroundSelectionDialog
+            file={target.originalFile}
+            onCancel={() => setSelectionPhotoId(null)}
+            onApply={(prompt) => removeSelectedPhotoBackground(target.id, prompt)}
+          />
+        ) : null;
+      })()}
     </div>
   );
 }

@@ -554,6 +554,179 @@ h1 {
   font-size: 12px;
 }
 
+.quick-photo-slot {
+  overflow: hidden;
+}
+
+.quick-photo-background {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  min-height: 0;
+  padding: 4px 7px;
+  border-color: rgb(255 255 255 / 72%);
+  background: rgb(20 18 16 / 84%);
+  color: #fff;
+  font-size: 11px;
+  backdrop-filter: blur(4px);
+}
+
+.quick-photo-actions {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  gap: 4px;
+}
+
+.quick-photo-actions .quick-photo-background {
+  position: static;
+  padding-right: 6px;
+  padding-left: 6px;
+  font-size: 10px;
+}
+
+.quick-photo-processing {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgb(20 18 16 / 72%);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.background-removal-results {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+}
+
+.background-removal-results p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.background-removal-results p + p {
+  margin-top: 4px;
+}
+
+.selection-dialog-backdrop {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 72%);
+}
+
+.selection-dialog {
+  display: flex;
+  width: min(720px, 100%);
+  max-height: calc(100dvh - 32px);
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  overflow: auto;
+  border: 0.5px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 36%);
+}
+
+.selection-dialog-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.selection-dialog-heading h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.selection-dialog-heading p {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.selection-dialog-close {
+  min-height: 0;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.selection-image-frame {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.selection-canvas {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  max-height: 62dvh;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #fff;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.selection-canvas.is-drawing {
+  cursor: grabbing;
+}
+
+.selection-canvas img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 62dvh;
+  pointer-events: none;
+  user-select: none;
+}
+
+.selection-lasso-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.selection-dialog-help {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.selection-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.selection-dialog-actions .btn {
+  min-width: 120px;
+}
+
 .hint {
   font-size: 12px;
   color: var(--text-muted);
@@ -890,5 +1063,32 @@ h1 {
 
   .dialog-actions .btn {
     width: 100%;
+  }
+}
+
+@media (max-width: 560px) {
+  .selection-dialog-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .selection-dialog {
+    width: 100%;
+    max-height: 94dvh;
+    padding: 14px;
+    border-right: none;
+    border-bottom: none;
+    border-left: none;
+    border-radius: 16px 16px 0 0;
+  }
+
+  .selection-canvas,
+  .selection-canvas img {
+    max-height: 58dvh;
+  }
+
+  .selection-dialog-actions .btn {
+    min-width: 0;
+    flex: 1;
   }
 }
