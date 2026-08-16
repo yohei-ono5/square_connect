@@ -140,6 +140,13 @@ Square Dashboardで既存商品の販売チャネルも変更する。
 Cloudflareの本番ビルドには`VITE_SUPABASE_URL`と`VITE_SUPABASE_ANON_KEY`
 をBuild variablesとして設定する。`VITE_SUPABASE_ANON_KEY`は既存の環境変数名を
 維持しているが、値にはLegacy `anon`ではなくSupabaseのPublishable keyを使用する。
+店舗を明示する場合は`VITE_DEFAULT_STORE_ID`もBuild variablesへ設定する。
+`VITE_STORE_ID`はアプリから参照されないため使用しない。
+
+Build variablesはフロントエンドのビルド時だけ利用され、Workerの実行時には利用できない。
+SquareやSupabaseのサーバー用設定は、Workerの「設定 → 変数とシークレット」へ設定する。
+`wrangler.toml`の`keep_vars = true`により、Git連携またはCLIから再デプロイした場合も、
+Dashboardで管理する実行時変数を保持する。
 
 ### UIテーマ
 
@@ -210,8 +217,10 @@ Square側の商品変更は`catalog.version.updated`、在庫変更は`inventory
 1. `supabase/migrations/0001_init.sql`、`0002_item_photos_square_image.sql`、
    `0003_item_square_category.sql`、`0004_item_photo_deletion_state.sql`、
    `0005_item_inventory_count.sql`、`0006_item_pants_measurements.sql`を順番に適用する
-2. Workerへ`SUPABASE_URL`、`SUPABASE_SECRET_KEY`（SupabaseのSecret key）、
-   `SQUARE_WEBHOOK_SIGNATURE_KEY`、`SQUARE_WEBHOOK_NOTIFICATION_URL`を設定する
+2. Workerの実行時用「設定 → 変数とシークレット」へ、
+   `SQUARE_ACCESS_TOKEN`（Secret）、`SQUARE_ENV`、`SQUARE_LOCATION_ID`、
+   `SQUARE_WEBHOOK_SIGNATURE_KEY`（Secret）、`SQUARE_WEBHOOK_NOTIFICATION_URL`、
+   `SUPABASE_URL`、`SUPABASE_SECRET_KEY`（Secret）を設定する
 3. Square Developer ConsoleのProduction Webhookで、上記通知URLへ
    `catalog.version.updated`と`inventory.count.updated`を登録する
 
