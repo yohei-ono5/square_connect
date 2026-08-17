@@ -171,21 +171,41 @@ export function ItemListPage() {
     setArchiveError(null);
   }
 
+  // Square登録済みの商品は1件ごとにSquare APIへ通信するため、選択件数が多い場合に
+  // 同時アクセスが集中しないよう、Webhookの在庫処理と同じく3件ずつ順番に処理する。
   async function handleBulkArchive() {
-    const count = selectedIds.size;
-    if (count === 0) return;
+    const ids = [...selectedIds];
+    if (ids.length === 0) return;
     setArchiving(true);
     setArchiveError(null);
-    try {
-      await Promise.all([...selectedIds].map((id) => archiveItem(id)));
+    const failedIds: string[] = [];
+    let lastError: unknown = null;
+    for (let offset = 0; offset < ids.length; offset += 3) {
+      const batch = ids.slice(offset, offset + 3);
+      const results = await Promise.allSettled(batch.map((id) => archiveItem(id)));
+      results.forEach((result, index) => {
+        if (result.status === "rejected") {
+          failedIds.push(batch[index]);
+          lastError = result.reason;
+        }
+      });
+    }
+    setArchiving(false);
+    if (failedIds.length === 0) {
       setSelectedIds(new Set());
       setSelectionMode(false);
       setArchiveDialogOpen(false);
-    } catch (error) {
-      setArchiveError(toUserErrorMessage(error, "ITEM_ARCHIVE"));
-    } finally {
-      setArchiving(false);
+      return;
     }
+    // 失敗した分だけ選択状態を残し、そのまま「アーカイブする」を押し直せば再試行できるようにする。
+    setSelectedIds(new Set(failedIds));
+    const succeededCount = ids.length - failedIds.length;
+    const failureMessage = toUserErrorMessage(lastError, "ITEM_ARCHIVE");
+    setArchiveError(
+      succeededCount > 0
+        ? `${succeededCount}件はアーカイブしましたが、${failedIds.length}件は失敗しました。\n${failureMessage}`
+        : failureMessage,
+    );
   }
 
   return (
@@ -373,9 +393,10 @@ export function ItemListPage() {
             <h2 id="archive-dialog-title" className="dialog-title">商品をアーカイブしますか？</h2>
             <p className="dialog-message">
               選択した{selectedIds.size}件を商品一覧から非表示にします。
+              Square登録済みの商品は、Squareでもアーカイブされます。
             </p>
             <p className="dialog-note">
-              Square側の商品・写真は削除されず、そのまま残ります。
+              Square・Square Connectの写真は、どちらもそのまま保持されます。
             </p>
             {archiveError && <p className="form-error" role="alert">{archiveError}</p>}
             <div className="dialog-actions">

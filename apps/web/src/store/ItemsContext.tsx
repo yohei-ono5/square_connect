@@ -81,7 +81,7 @@ type ItemsContextValue = {
   syncPhotosToSquare: (id: string) => Promise<PhotoSquareSyncResult>;
   addPhoto: (id: string, role: PhotoRole, file: File) => Promise<void>;
   refreshActiveItemsFromSquare: () => Promise<SquareListRefreshResult>;
-  refreshItemFromSquare: (id: string) => Promise<{ archived: boolean }>;
+  refreshItemFromSquare: (id: string) => Promise<{ archived: boolean; reason?: "deleted" | "archived" }>;
   markSquareSynced: (id: string, description: string) => Promise<void>;
   getMgmtNoUsage: (mgmtNo: string, excludeId?: string) => "active" | "archived" | null;
   squareCategories: SquareCategory[] | null;
@@ -248,14 +248,14 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
         return item;
       },
       archiveItem: async (id) => {
-        // アーカイブではSquareやR2のデータを変更せず、Supabase上で一覧から
-        // 非表示にするだけに留める。Squareの商品IDと写真はそのまま保持する。
+        // アーカイブはWorker経由でSquare側もアーカイブする（登録済みの場合）。
+        // R2画像とSquareの商品IDはそのまま保持する。
         const item = items.find((candidate) => candidate.id === id);
-        const archivedAt = await archiveStoredItem(id);
+        const result = await archiveStoredItem(id);
         setItems((prev) => prev.filter((it) => it.id !== id));
         if (item) {
           setArchivedItems((prev) => [
-            { ...item, archivedAt, updatedAt: archivedAt },
+            { ...item, archivedAt: result.archivedAt, updatedAt: result.archivedAt },
             ...prev.filter((candidate) => candidate.id !== id),
           ]);
         }
@@ -371,7 +371,11 @@ export function ItemsProvider({ children }: { children: ReactNode }) {
         const latest = await refreshStoredItemFromSquare(id);
         if (latest.isDeleted) {
           await Promise.all([reloadItems(), reloadArchivedItems()]);
-          return { archived: true };
+          return { archived: true, reason: "deleted" };
+        }
+        if (latest.isArchived) {
+          await Promise.all([reloadItems(), reloadArchivedItems()]);
+          return { archived: true, reason: "archived" };
         }
         setItems((prev) => prev.map((item) => {
           if (item.id !== id) return item;

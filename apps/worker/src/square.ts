@@ -62,6 +62,7 @@ type CatalogItemObject = {
   item_data?: {
     name?: string;
     description?: string;
+    is_archived?: boolean;
     categories?: Array<{ id?: string; ordinal?: number }>;
     reporting_category?: { id?: string; ordinal?: number };
     variations?: CatalogVariationObject[];
@@ -467,11 +468,51 @@ export async function updateItemInSquare(
   return { squareObjectId, squareVariationId };
 }
 
+// Square公式のアーカイブ機能（item_data.is_archived）を使う。Upsertはオブジェクト全体を
+// 置き換えるため、最新のCatalogItemを取得し、is_archivedだけを変更して送り返す。
+// 既にis_archived: trueの場合は不要なUpsertを行わず、冪等に成功として扱う。
+export async function archiveSquareItem(
+  config: SquareConfig,
+  squareObjectId: string,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  if (!config.accessToken) throw new Error("SQUARE_ACCESS_TOKEN is not configured");
+
+  const retrieved = await squareRequest<RetrieveCatalogResponse>(
+    config,
+    `/v2/catalog/object/${encodeURIComponent(squareObjectId)}?include_related_objects=true`,
+    undefined,
+    fetcher,
+    "GET",
+  );
+  const item = retrieved.object;
+  if (!item?.id || item.type !== "ITEM" || item.is_deleted || !item.version || !item.item_data) {
+    throw new SquareApiError(404, [{ detail: "Square item was not found or cannot be archived" }]);
+  }
+  if (item.item_data.is_archived === true) return;
+
+  const archivedItem: CatalogItemObject = {
+    ...item,
+    item_data: { ...item.item_data, is_archived: true },
+  };
+
+  await squareRequest<UpsertCatalogResponse>(
+    config,
+    "/v2/catalog/object",
+    {
+      idempotency_key: crypto.randomUUID(),
+      object: archivedItem,
+    },
+    fetcher,
+  );
+}
+
 export type SquareItemSnapshot = {
   squareObjectId: string;
   squareVariationId?: string;
   version?: number;
   isDeleted: boolean;
+  isArchived?: boolean;
   mgmtNo?: string;
   title?: string;
   price?: number;
@@ -618,6 +659,7 @@ function catalogItemToSnapshot(item: CatalogItemObject): SquareItemSnapshot | nu
     squareVariationId: variation?.id,
     version: item.version,
     isDeleted: false,
+    isArchived: item.item_data?.is_archived === true,
     mgmtNo,
     title,
     price: variationData?.price_money?.amount,

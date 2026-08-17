@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { RegisterToSquareInputSchema, UpdateSquareItemInputSchema } from "@square-connect/shared";
 import {
+  archiveSquareItem,
   batchRetrieveInventoryCounts,
   batchRetrieveSquareItems,
   deleteCatalogItem,
@@ -19,6 +20,7 @@ import {
   type SquareItemSnapshot,
 } from "./square";
 import {
+  archiveActiveItem,
   archiveDeletedItem,
   createItemPhoto,
   deleteItemPhoto,
@@ -27,6 +29,7 @@ import {
   getItemIdBySquareObjectId,
   getItemPhoto,
   getItemSquareObjectId,
+  getItemsBySquareVariationIds,
   listActiveSquareItems,
   listAllItemPhotos,
   listItemPhotos,
@@ -129,16 +132,18 @@ function squareSnapshotPatch(
   contentChanged = true,
   autoArchive = false,
 ): SquareItemPatch {
-  const shouldArchive = autoArchive && (snapshot.isDeleted || snapshot.inventoryCount === 0);
   if (snapshot.isDeleted) {
     return {
       square_version: snapshot.version,
       square_synced_at: syncedAt,
       square_deleted_at: syncedAt,
-      ...(shouldArchive ? { deleted_at: syncedAt } : {}),
+      ...(autoArchive ? { deleted_at: syncedAt } : {}),
       ...(contentChanged ? { updated_at: syncedAt } : {}),
     };
   }
+  // Square側でis_archived: trueが検出された場合は、autoArchiveの指定に関わらず
+  // システム側もアーカイブする（Squareでの直接アーカイブをシステムへ反映するため）。
+  const shouldArchive = snapshot.isArchived === true || (autoArchive && snapshot.inventoryCount === 0);
   return {
     ...(snapshot.mgmtNo ? { mgmt_no: snapshot.mgmtNo } : {}),
     ...(snapshot.title ? { title: snapshot.title } : {}),
@@ -184,7 +189,8 @@ async function updateSquareSnapshots(
 function hasSquareSnapshotChanged(item: ActiveSquareItem, snapshot: SquareItemSnapshot): boolean {
   if (snapshot.isDeleted) return item.square_deleted_at === null;
   return (
-    item.square_deleted_at !== null
+    snapshot.isArchived === true
+    || item.square_deleted_at !== null
     || (snapshot.mgmtNo !== undefined && snapshot.mgmtNo !== item.mgmt_no)
     || (snapshot.title !== undefined && snapshot.title !== item.title)
     || (snapshot.price !== undefined && snapshot.price !== item.price)
@@ -570,15 +576,30 @@ app.post("/api/webhooks/square", async (c) => {
         variationIds,
         locationId,
       );
+      const soldOutVariationIds = variationIds.filter((id) => (currentCounts.get(id) ?? 0) === 0);
+      // Squareのバリエーションからitem_id・square_object_idを解決するのは、
+      // アーカイブが必要になった売切商品だけに絞る。
+      const soldOutItems = soldOutVariationIds.length > 0
+        ? await getItemsBySquareVariationIds(database, soldOutVariationIds)
+        : new Map<string, { item_id: string; square_object_id: string }>();
       const syncedAt = new Date().toISOString();
       let archived = 0;
 
-      // 通常は1件だが、一括在庫変更WebhookでもSupabaseへ接続しすぎないよう3件ずつ処理する。
+      // 通常は1件だが、一括在庫変更WebhookでもSquare・Supabaseへ接続しすぎないよう3件ずつ処理する。
       for (let offset = 0; offset < variationIds.length; offset += 3) {
         const batch = variationIds.slice(offset, offset + 3);
-        await Promise.all(batch.map((variationId) => {
+        await Promise.all(batch.map(async (variationId) => {
           const inventoryCount = currentCounts.get(variationId) ?? 0;
-          if (inventoryCount === 0) archived += 1;
+          if (inventoryCount === 0) {
+            const target = soldOutItems.get(variationId);
+            if (target) {
+              // Squareのアーカイブが失敗した場合はここで例外を投げ、Supabaseを更新せずに
+              // Webhookハンドラ全体を非200で終わらせてSquareに再送させる。
+              // 既にアーカイブ済みの商品はarchiveSquareItem側で冪等に成功する。
+              await archiveSquareItem(squareConfig(c.env), target.square_object_id);
+            }
+            archived += 1;
+          }
           return updateItemBySquareVariationId(database, variationId, {
             inventory_count: inventoryCount,
             square_synced_at: syncedAt,
@@ -809,6 +830,48 @@ app.post("/api/items/sync-active-from-square", async (c) => {
   }
 });
 
+app.post("/api/items/:id/archive", async (c) => {
+  const itemId = c.req.param("id");
+  if (!isValidItemId(itemId)) {
+    return c.json({ error: "invalid_item_id", message: "商品IDが不正です" }, 400);
+  }
+
+  try {
+    const database = supabaseConfig(c.env);
+    const target = await getActiveItemDeleteTarget(database, itemId);
+    if (!target) {
+      return c.json({ error: "item_not_found", message: "商品が見つかりません" }, 404);
+    }
+
+    if (target.square_object_id) {
+      try {
+        await archiveSquareItem(squareConfig(c.env), target.square_object_id);
+      } catch (error) {
+        if (error instanceof SquareApiError && error.status === 404) {
+          // SquareAPIで既に削除済みの商品は、既存のSquare削除処理と同じ扱いにする。
+          const archivedAt = new Date().toISOString();
+          await deleteStoredItemPhotos(c.env, itemId);
+          await archiveDeletedItem(database, itemId, archivedAt, true);
+          return c.json({ archivedAt, squareArchived: false, squareDeleted: true });
+        }
+        throw error;
+      }
+    }
+
+    // Squareへの反映が成功した後だけSupabaseをアーカイブする。R2画像は削除しない。
+    const archivedAt = new Date().toISOString();
+    await archiveActiveItem(database, itemId, archivedAt);
+    return c.json({ archivedAt, squareArchived: Boolean(target.square_object_id), squareDeleted: false });
+  } catch (error) {
+    if (error instanceof SquareApiError) {
+      console.error("Square item archive failed", error.status, error.errors);
+      return c.json({ error: "square_api_error", message: "Squareの商品をアーカイブできませんでした" }, 502);
+    }
+    console.error("Item archive failed", error);
+    return c.json({ error: "archive_failed", message: "商品をアーカイブできませんでした" }, 500);
+  }
+});
+
 app.delete("/api/items/:id/square", async (c) => {
   const itemId = c.req.param("id");
   if (!isValidItemId(itemId)) {
@@ -915,7 +978,8 @@ app.post("/api/items/:id/sync-from-square", async (c) => {
       item: {
         squareObjectId: snapshot.squareObjectId,
         isDeleted: snapshot.isDeleted,
-        archived: false,
+        isArchived: snapshot.isArchived === true,
+        archived: snapshot.isArchived === true,
         ...(snapshot.mgmtNo ? { mgmtNo: snapshot.mgmtNo } : {}),
         ...(snapshot.title ? { title: snapshot.title } : {}),
         ...(snapshot.price !== undefined ? { price: snapshot.price } : {}),

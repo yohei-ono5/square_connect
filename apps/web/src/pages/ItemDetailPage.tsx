@@ -305,11 +305,15 @@ export function ItemDetailPage() {
       automaticSquareRefreshRef.current = { squareObjectId, requestedAt: Date.now() };
       setRefreshingSquare(true);
       refreshItemFromSquare(id)
-        .then(({ archived }) => {
+        .then(({ archived, reason }) => {
           if (!archived) return;
           navigate("/archives", {
             replace: true,
-            state: { notice: "Squareで削除済みの商品をアーカイブしました" },
+            state: {
+              notice: reason === "archived"
+                ? "Squareでアーカイブ済みの商品をアーカイブしました"
+                : "Squareで削除済みの商品をアーカイブしました",
+            },
           });
         })
         .catch((error: unknown) => {
@@ -392,11 +396,15 @@ export function ItemDetailPage() {
     setRefreshingSquare(true);
     setSaveError(null);
     try {
-      const { archived } = await refreshItemFromSquare(id);
+      const { archived, reason } = await refreshItemFromSquare(id);
       if (archived) {
         navigate("/archives", {
           replace: true,
-          state: { notice: "Squareで削除済みの商品をアーカイブしました" },
+          state: {
+            notice: reason === "archived"
+              ? "Squareでアーカイブ済みの商品をアーカイブしました"
+              : "Squareで削除済みの商品をアーカイブしました",
+          },
         });
         return;
       }
