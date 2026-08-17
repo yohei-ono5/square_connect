@@ -75,6 +75,54 @@ export async function archiveDeletedItem(
   });
 }
 
+// アーカイブ（system-managed）はsquare_deleted_at/square_synced_atを変更しない。
+// Square側の削除処理（archiveDeletedItem）とは明確に分ける。
+export async function archiveActiveItem(
+  config: SupabaseConfig,
+  itemId: string,
+  archivedAt: string,
+): Promise<void> {
+  await supabaseRequest(config, `items?item_id=eq.${encodeURIComponent(itemId)}&deleted_at=is.null`, {
+    method: "PATCH",
+    headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({
+      deleted_at: archivedAt,
+      updated_at: archivedAt,
+    }),
+  });
+}
+
+export type SquareVariationItemLookup = {
+  item_id: string;
+  square_object_id: string;
+};
+
+// inventory.count.updated Webhookは在庫バリエーションIDしか受け取らないため、
+// Square商品（Catalog Item）をアーカイブする前にitem_idを解決する。
+export async function getItemsBySquareVariationIds(
+  config: SupabaseConfig,
+  squareVariationIds: string[],
+): Promise<Map<string, SquareVariationItemLookup>> {
+  const result = new Map<string, SquareVariationItemLookup>();
+  if (squareVariationIds.length === 0) return result;
+  const ids = squareVariationIds.map((id) => encodeURIComponent(id)).join(",");
+  const response = await supabaseRequest(
+    config,
+    `items?square_variation_id=in.(${ids})&deleted_at=is.null&square_object_id=not.is.null&select=item_id,square_object_id,square_variation_id`,
+  );
+  const rows = (await response.json()) as Array<{
+    item_id: string;
+    square_object_id: string | null;
+    square_variation_id: string | null;
+  }>;
+  for (const row of rows) {
+    if (row.square_variation_id && row.square_object_id) {
+      result.set(row.square_variation_id, { item_id: row.item_id, square_object_id: row.square_object_id });
+    }
+  }
+  return result;
+}
+
 export type ActiveSquareItem = {
   square_object_id: string;
   square_variation_id: string | null;

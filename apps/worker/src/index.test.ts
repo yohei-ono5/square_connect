@@ -613,6 +613,70 @@ describe("POST /api/items/:id/register-to-square", () => {
     expect(patch).not.toHaveProperty("updated_at");
   });
 
+  it("detects a Square item archived directly in Square and archives it without deleting photos", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse([{
+        square_object_id: "square-item-archived",
+        square_variation_id: "square-variation-archived",
+        mgmt_no: "T0301",
+        title: "手動取得アーカイブ商品",
+        price: 3300,
+        inventory_count: 1,
+        description: "説明",
+        square_category_id: null,
+        square_deleted_at: null,
+      }]))
+      .mockResolvedValueOnce(squareResponse({
+        object: {
+          type: "ITEM",
+          id: "square-item-archived",
+          version: 42,
+          item_data: {
+            name: "手動取得アーカイブ商品 T0301",
+            description: "説明",
+            is_archived: true,
+            variations: [{
+              type: "ITEM_VARIATION",
+              id: "square-variation-archived",
+              item_variation_data: { sku: "T0301", price_money: { amount: 3300, currency: "JPY" } },
+            }],
+          },
+        },
+      }))
+      .mockResolvedValueOnce(squareResponse({
+        counts: [{
+          catalog_object_id: "square-variation-archived",
+          location_id: "square-location-1",
+          state: "IN_STOCK",
+          quantity: "1",
+        }],
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const response = await app.request(
+      "/api/items/item-1/sync-from-square",
+      { method: "POST" },
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      changed: true,
+      item: {
+        squareObjectId: "square-item-archived",
+        isDeleted: false,
+        isArchived: true,
+        archived: true,
+      },
+    });
+    expect(r2Delete).not.toHaveBeenCalled();
+    expect(JSON.parse(String(fetchSpy.mock.calls[3][1]?.body))).toMatchObject({
+      deleted_at: expect.any(String),
+      square_deleted_at: null,
+    });
+  });
+
   it("recovers created Square IDs when the upsert response is lost", async () => {
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(squareResponse({ objects: [] }))
@@ -1057,6 +1121,169 @@ describe("POST /api/items/sync-active-from-square", () => {
   });
 });
 
+describe("POST /api/items/:id/archive", () => {
+  it("retrieves the full Square item, sets is_archived, and preserves every other field", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse([{
+        item_id: "item-1",
+        square_object_id: "square-item-1",
+      }]))
+      .mockResolvedValueOnce(squareResponse({
+        object: {
+          type: "ITEM",
+          id: "square-item-1",
+          version: 77,
+          present_at_all_locations: true,
+          item_data: {
+            name: "アーカイブ対象商品 T0001",
+            description: "説明文",
+            abbreviation: "ARC",
+            categories: [{ id: "square-category-tops" }],
+            reporting_category: { id: "square-category-tops" },
+            image_ids: ["square-image-1"],
+            variations: [{
+              type: "ITEM_VARIATION",
+              id: "square-variation-1",
+              version: 77,
+              item_variation_data: {
+                item_id: "square-item-1",
+                name: "通常",
+                sku: "T0001",
+                pricing_type: "FIXED_PRICING",
+                price_money: { amount: 2500, currency: "JPY" },
+                track_inventory: true,
+              },
+            }],
+          },
+        },
+      }))
+      .mockResolvedValueOnce(squareResponse({ catalog_object: { id: "square-item-1" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const response = await app.request(
+      "/api/items/item-1/archive",
+      { method: "POST" },
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      archivedAt: expect.any(String),
+      squareArchived: true,
+      squareDeleted: false,
+    });
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      "https://connect.squareupsandbox.com/v2/catalog/object/square-item-1?include_related_objects=true",
+    );
+    const upsertBody = JSON.parse(String(fetchSpy.mock.calls[2][1]?.body));
+    expect(upsertBody.object).toMatchObject({
+      id: "square-item-1",
+      version: 77,
+      present_at_all_locations: true,
+      item_data: {
+        name: "アーカイブ対象商品 T0001",
+        description: "説明文",
+        abbreviation: "ARC",
+        is_archived: true,
+        categories: [{ id: "square-category-tops" }],
+        reporting_category: { id: "square-category-tops" },
+        image_ids: ["square-image-1"],
+        variations: [{
+          id: "square-variation-1",
+          item_variation_data: { sku: "T0001", price_money: { amount: 2500, currency: "JPY" } },
+        }],
+      },
+    });
+    expect(upsertBody.idempotency_key).toEqual(expect.any(String));
+    const patchBody = JSON.parse(String(fetchSpy.mock.calls[3][1]?.body));
+    expect(patchBody).toMatchObject({ deleted_at: expect.any(String), updated_at: expect.any(String) });
+    expect(patchBody).not.toHaveProperty("square_deleted_at");
+    expect(patchBody).not.toHaveProperty("square_synced_at");
+    expect(r2Delete).not.toHaveBeenCalled();
+  });
+
+  it("archives without contacting Square when the item is not registered", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse([{
+        item_id: "item-2",
+        square_object_id: null,
+      }]))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const response = await app.request(
+      "/api/items/item-2/archive",
+      { method: "POST" },
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ squareArchived: false, squareDeleted: false });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(r2Delete).not.toHaveBeenCalled();
+  });
+
+  it("treats an item already archived in Square as an idempotent success without an extra upsert", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse([{
+        item_id: "item-3",
+        square_object_id: "square-item-3",
+      }]))
+      .mockResolvedValueOnce(squareResponse({
+        object: {
+          type: "ITEM",
+          id: "square-item-3",
+          version: 12,
+          item_data: { name: "既にアーカイブ済み", is_archived: true, variations: [] },
+        },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const response = await app.request(
+      "/api/items/item-3/archive",
+      { method: "POST" },
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ squareArchived: true });
+    // 既にis_archived: trueのため、Upsertを送らずSupabase更新へ進む。
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not archive locally when the Square archive fails", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse([{
+        item_id: "item-4",
+        square_object_id: "square-item-4",
+      }]))
+      .mockResolvedValueOnce(squareResponse({
+        object: {
+          type: "ITEM",
+          id: "square-item-4",
+          version: 5,
+          item_data: { name: "アーカイブ失敗商品", variations: [] },
+        },
+      }))
+      .mockResolvedValueOnce(squareResponse({
+        errors: [{ code: "UNAUTHORIZED", detail: "invalid token" }],
+      }, 401));
+
+    const response = await app.request(
+      "/api/items/item-4/archive",
+      { method: "POST" },
+      env,
+    );
+
+    expect(response.status).toBe(502);
+    // Squareのアーカイブに失敗した場合はSupabaseへのPATCHを送らない。
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("DELETE /api/items/:id/square", () => {
   it("deletes a registered item from Square and archives it in Supabase", async () => {
     const fetchSpy = vi
@@ -1463,6 +1690,71 @@ describe("POST /api/webhooks/square", () => {
     });
   });
 
+  it("automatically archives an item archived directly in Square via catalog.version.updated", async () => {
+    const body = JSON.stringify({
+      merchant_id: "merchant-1",
+      type: "catalog.version.updated",
+      event_id: "event-archived-1",
+      data: { object: { catalog_version: { updated_at: "2026-07-20T03:00:00Z" } } },
+    });
+    const signature = await squareWebhookSignature(body);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse([{
+        square_object_id: "square-item-archived",
+        square_variation_id: "square-variation-archived",
+        mgmt_no: "T0300",
+        title: "Square直接アーカイブ商品",
+        price: 6000,
+        inventory_count: 1,
+        description: null,
+        square_category_id: null,
+        square_deleted_at: null,
+      }]))
+      .mockResolvedValueOnce(squareResponse({
+        objects: [{
+          type: "ITEM",
+          id: "square-item-archived",
+          version: 999,
+          item_data: {
+            name: "Square直接アーカイブ商品 T0300",
+            is_archived: true,
+            variations: [{
+              type: "ITEM_VARIATION",
+              id: "square-variation-archived",
+              item_variation_data: { sku: "T0300", price_money: { amount: 6000, currency: "JPY" } },
+            }],
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+    const background = backgroundExecutionContext();
+
+    const response = await app.request(
+      "/api/webhooks/square",
+      {
+        method: "POST",
+        headers: { "x-square-hmacsha256-signature": signature },
+        body,
+      },
+      env,
+      background.executionCtx,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, accepted: true });
+    await background.drain();
+    // Square側の直接アーカイブでは、システム側のアーカイブだけを行いR2画像は削除しない。
+    expect(r2Delete).not.toHaveBeenCalled();
+    expect(JSON.parse(String(fetchSpy.mock.calls[2][1]?.body))).toMatchObject({
+      square_version: 999,
+      square_deleted_at: null,
+      deleted_at: expect.any(String),
+    });
+  });
+
   it("automatically archives only the sold-out variation from an inventory webhook", async () => {
     const body = JSON.stringify({
       merchant_id: "merchant-1",
@@ -1500,6 +1792,27 @@ describe("POST /api/webhooks/square", () => {
           state: "IN_STOCK",
         }],
       }))
+      .mockResolvedValueOnce(squareResponse([{
+        item_id: "item-sold-out",
+        square_object_id: "square-item-sold-out",
+        square_variation_id: "square-variation-sold-out",
+      }]))
+      .mockResolvedValueOnce(squareResponse({
+        object: {
+          type: "ITEM",
+          id: "square-item-sold-out",
+          version: 55,
+          item_data: {
+            name: "売切商品 T0001",
+            variations: [{
+              type: "ITEM_VARIATION",
+              id: "square-variation-sold-out",
+              item_variation_data: { sku: "T0001" },
+            }],
+          },
+        },
+      }))
+      .mockResolvedValueOnce(squareResponse({ catalog_object: { id: "square-item-sold-out" } }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(new Response(null, { status: 201 }));
 
@@ -1523,15 +1836,143 @@ describe("POST /api/webhooks/square", () => {
       location_ids: ["square-location-1"],
       states: ["IN_STOCK"],
     });
-    expect(fetchSpy.mock.calls[1][0]).toBe(
+    expect(String(fetchSpy.mock.calls[1][0])).toContain(
+      "/rest/v1/items?square_variation_id=in.(square-variation-sold-out)",
+    );
+    expect(fetchSpy.mock.calls[2][0]).toBe(
+      "https://connect.squareupsandbox.com/v2/catalog/object/square-item-sold-out?include_related_objects=true",
+    );
+    const upsertBody = JSON.parse(String(fetchSpy.mock.calls[3][1]?.body));
+    expect(upsertBody.object).toMatchObject({
+      id: "square-item-sold-out",
+      version: 55,
+      item_data: {
+        name: "売切商品 T0001",
+        is_archived: true,
+        variations: [{ id: "square-variation-sold-out", item_variation_data: { sku: "T0001" } }],
+      },
+    });
+    expect(fetchSpy.mock.calls[4][0]).toBe(
       "https://project.supabase.co/rest/v1/items?square_variation_id=eq.square-variation-sold-out&deleted_at=is.null",
     );
-    expect(JSON.parse(String(fetchSpy.mock.calls[1][1]?.body))).toMatchObject({
+    expect(JSON.parse(String(fetchSpy.mock.calls[4][1]?.body))).toMatchObject({
       inventory_count: 0,
       deleted_at: expect.any(String),
       square_synced_at: expect.any(String),
       updated_at: expect.any(String),
     });
+  });
+
+  it("does not archive locally and returns a non-200 status when the Square archive fails", async () => {
+    const body = JSON.stringify({
+      merchant_id: "merchant-1",
+      type: "inventory.count.updated",
+      event_id: "event-inventory-square-fail",
+      data: {
+        object: {
+          inventory_counts: [{
+            catalog_object_id: "square-variation-fail",
+            catalog_object_type: "ITEM_VARIATION",
+            location_id: "square-location-1",
+            quantity: "0",
+            state: "IN_STOCK",
+          }],
+        },
+      },
+    });
+    const signature = await squareWebhookSignature(body);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse({
+        counts: [{
+          catalog_object_id: "square-variation-fail",
+          location_id: "square-location-1",
+          quantity: "0",
+          state: "IN_STOCK",
+        }],
+      }))
+      .mockResolvedValueOnce(squareResponse([{
+        item_id: "item-fail",
+        square_object_id: "square-item-fail",
+        square_variation_id: "square-variation-fail",
+      }]))
+      .mockResolvedValueOnce(squareResponse({
+        errors: [{ code: "UNAUTHORIZED", detail: "invalid token" }],
+      }, 401));
+
+    const response = await app.request(
+      "/api/webhooks/square",
+      {
+        method: "POST",
+        headers: { "x-square-hmacsha256-signature": signature },
+        body,
+      },
+      env,
+    );
+
+    expect(response.status).toBe(500);
+    // Squareのアーカイブに失敗した場合はSupabaseへのPATCHを送らない（3回のSquare/Supabase呼び出しで終了する）。
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it("treats an already-archived Square item as idempotent when retried", async () => {
+    const body = JSON.stringify({
+      merchant_id: "merchant-1",
+      type: "inventory.count.updated",
+      event_id: "event-inventory-retry",
+      data: {
+        object: {
+          inventory_counts: [{
+            catalog_object_id: "square-variation-retry",
+            catalog_object_type: "ITEM_VARIATION",
+            location_id: "square-location-1",
+            quantity: "0",
+            state: "IN_STOCK",
+          }],
+        },
+      },
+    });
+    const signature = await squareWebhookSignature(body);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(squareResponse({
+        counts: [{
+          catalog_object_id: "square-variation-retry",
+          location_id: "square-location-1",
+          quantity: "0",
+          state: "IN_STOCK",
+        }],
+      }))
+      .mockResolvedValueOnce(squareResponse([{
+        item_id: "item-retry",
+        square_object_id: "square-item-retry",
+        square_variation_id: "square-variation-retry",
+      }]))
+      .mockResolvedValueOnce(squareResponse({
+        object: {
+          type: "ITEM",
+          id: "square-item-retry",
+          version: 9,
+          item_data: { name: "再送商品 T0009", is_archived: true, variations: [] },
+        },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 201 }));
+
+    const response = await app.request(
+      "/api/webhooks/square",
+      {
+        method: "POST",
+        headers: { "x-square-hmacsha256-signature": signature },
+        body,
+      },
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, syncedItems: 1, archived: 1 });
+    // 既にis_archived: trueのため、Upsertを送らずSupabase更新へ進む（合計5回で完了する）。
+    expect(fetchSpy).toHaveBeenCalledTimes(5);
   });
 
   it("updates inventory without restoring an already archived item", async () => {

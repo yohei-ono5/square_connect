@@ -342,6 +342,7 @@ export async function syncItemPhotosToSquare(itemId: string): Promise<PhotoSquar
 export type SquareItemRefresh = {
   squareObjectId: string;
   isDeleted: boolean;
+  isArchived?: boolean;
   archived: boolean;
   mgmtNo?: string;
   title?: string;
@@ -544,14 +545,25 @@ export async function markItemSquareSynced(itemId: string, description: string):
   return syncedAt;
 }
 
-export async function archiveItem(itemId: string): Promise<string> {
-  const now = new Date().toISOString();
-  const result = await getSupabase()
-    .from("items")
-    .update({ deleted_at: now, updated_at: now })
-    .eq("item_id", itemId);
-  if (result.error) throw repositoryError("ITEM_ARCHIVE", result.error);
-  return now;
+export type ArchiveItemResult = {
+  archivedAt: string;
+  squareArchived: boolean;
+};
+
+// SquareアクセストークンはWorker側にしか置けないため、Squareへの反映を含む
+// アーカイブはWorkerのAPIを経由する（Supabaseへの直接更新はしない）。
+export async function archiveItem(itemId: string): Promise<ArchiveItemResult> {
+  const response = await fetch(
+    `${WORKER_BASE_URL}/api/items/${encodeURIComponent(itemId)}/archive`,
+    { method: "POST" },
+  );
+  const result = (await response.json().catch(() => null)) as
+    | (Partial<ArchiveItemResult> & { message?: string })
+    | null;
+  if (!response.ok || typeof result?.archivedAt !== "string") {
+    throw new AppError("ITEM_ARCHIVE", result, result?.message);
+  }
+  return { archivedAt: result.archivedAt, squareArchived: Boolean(result.squareArchived) };
 }
 
 // Square登録に失敗した新規商品だけを完全破棄する。Square IDが付いた商品は誤って
