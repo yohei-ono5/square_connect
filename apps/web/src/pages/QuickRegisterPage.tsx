@@ -13,22 +13,18 @@ import {
   codedUserMessage,
   toUserErrorMessage,
 } from "../lib/appError";
-import {
-  removeBackgroundLocally,
-  type BackgroundRemovalMetrics,
-  type BackgroundRemovalStage,
-} from "../lib/backgroundRemoval";
+import { removeBackgroundLocally } from "../lib/backgroundRemoval";
 import {
   removeSelectedBackgroundLocally,
   type BackgroundSelectionPrompt,
-  type PromptedRemovalMetrics,
-  type PromptedRemovalStage,
 } from "../lib/promptedBackgroundRemoval";
 import { BackgroundSelectionDialog } from "../components/BackgroundSelectionDialog";
-
-type PhotoProcessingMetrics =
-  | ({ mode: "automatic" } & BackgroundRemovalMetrics)
-  | ({ mode: "selection" } & PromptedRemovalMetrics);
+import {
+  BACKGROUND_STAGE_LABELS,
+  formatBackgroundRemovalSeconds,
+  type PhotoProcessingMetrics,
+  type PhotoProcessingStage,
+} from "../lib/backgroundRemovalUi";
 
 type PhotoDraft = {
   id: string;
@@ -36,21 +32,6 @@ type PhotoDraft = {
   selectedFile: File;
   metrics: PhotoProcessingMetrics | null;
 };
-
-type PhotoProcessingStage = BackgroundRemovalStage | PromptedRemovalStage;
-
-const BACKGROUND_STAGE_LABELS: Record<PhotoProcessingStage, string> = {
-  preparing: "画像を準備中…",
-  "loading-model": "モデルを準備して切り抜き中…",
-  processing: "商品を切り抜き中…",
-  encoding: "指定した写真を解析中…",
-  segmenting: "囲んだ商品を切り抜き中…",
-  compositing: "白背景を作成中…",
-};
-
-function seconds(milliseconds: number): string {
-  return `${(milliseconds / 1000).toFixed(1)}秒`;
-}
 
 export function QuickRegisterPage() {
   const {
@@ -567,8 +548,8 @@ export function QuickRegisterPage() {
                   <p key={photo.id}>
                     {index === 0 ? "メイン写真" : `追加写真 ${index + 1}`}：
                     {photo.metrics.mode === "selection" ? "なぞり指定" : "自動"} 合計
-                    {seconds(photo.metrics.totalMs)}（{photo.metrics.backend.toUpperCase()}推論 
-                    {seconds(photo.metrics.mode === "selection"
+                    {formatBackgroundRemovalSeconds(photo.metrics.totalMs)}（{photo.metrics.backend.toUpperCase()}推論 
+                    {formatBackgroundRemovalSeconds(photo.metrics.mode === "selection"
                       ? photo.metrics.encoderMs + photo.metrics.decoderMs
                       : photo.metrics.inferenceMs)}、
                     {photo.metrics.outputWidth}×{photo.metrics.outputHeight}px）

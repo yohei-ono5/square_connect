@@ -45,8 +45,8 @@ Squareなどの秘密情報は本番では`wrangler secret put`で登録し、�
 商品写真のファイル本体は非公開のR2バケット`square-connect-images`へ保存し、
 保存先と写真の役割（正面=`main`、追加=`sub`）をSupabaseの`item_photos`へ保存する。
 
-`feat/tshirt-background-removal`では、クイック登録で写真をアップロードする前に、
-ONNX Runtime Webと`u2netp`を使った「自動白抜き」に加え、MobileSAMへ利用者が一筆で囲んだ範囲を
+`feat/tshirt-background-removal`では、クイック登録・商品詳細のどちらで写真を追加する場合も、
+アップロードする前に、ONNX Runtime Webと`u2netp`を使った「自動白抜き」に加え、MobileSAMへ利用者が一筆で囲んだ範囲を
 渡す「なぞり指定」を実装している。なぞった外側に偏って多い複数の背景色を学習し、囲み内へつながる
 同系色の背景も除外する。内外の両方に多い生地色は背景候補から外し、除去量が大きすぎる場合は
 囲み範囲へ戻す安全策を設けている。背景につながる数ピクセルにはフリンジ除去を行い、撮影時に

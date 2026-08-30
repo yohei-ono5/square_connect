@@ -21,6 +21,25 @@ import {
   codedUserMessage,
   toUserErrorMessage,
 } from "../lib/appError";
+import { removeBackgroundLocally } from "../lib/backgroundRemoval";
+import {
+  removeSelectedBackgroundLocally,
+  type BackgroundSelectionPrompt,
+} from "../lib/promptedBackgroundRemoval";
+import { BackgroundSelectionDialog } from "../components/BackgroundSelectionDialog";
+import {
+  BACKGROUND_STAGE_LABELS,
+  formatBackgroundRemovalSeconds,
+  type PhotoProcessingMetrics,
+  type PhotoProcessingStage,
+} from "../lib/backgroundRemovalUi";
+
+type PendingPhoto = {
+  role: PhotoRole;
+  originalFile: File;
+  selectedFile: File;
+  metrics: PhotoProcessingMetrics | null;
+};
 
 type TabKey = "photo" | "measure" | "basic" | "desc";
 const STANDARD_SIZE_OPTIONS = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "XXXL", "FREE"] as const;
@@ -173,6 +192,10 @@ export function ItemDetailPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  const [pendingPhoto, setPendingPhoto] = useState<PendingPhoto | null>(null);
+  const [backgroundProcessing, setBackgroundProcessing] = useState(false);
+  const [backgroundStage, setBackgroundStage] = useState<PhotoProcessingStage | null>(null);
+  const [selectionDialogOpen, setSelectionDialogOpen] = useState(false);
   const [pendingPhotoDeletionIds, setPendingPhotoDeletionIds] = useState<string[]>([]);
   const [photoDeleteCandidateId, setPhotoDeleteCandidateId] = useState<string | null>(null);
   const [descriptionCopyState, setDescriptionCopyState] = useState<"idle" | "copied" | "error">("idle");
@@ -196,6 +219,13 @@ export function ItemDetailPage() {
   const photoDeletionDraftSignature = [...pendingPhotoDeletionIds].sort().join(",");
   const hasLocalPhotoDeletionChanges =
     Boolean(item) && persistedPhotoDeletionSignature !== photoDeletionDraftSignature;
+  const pendingPhotoPreviewUrl = useMemo(
+    () => (pendingPhoto ? URL.createObjectURL(pendingPhoto.selectedFile) : null),
+    [pendingPhoto],
+  );
+  useEffect(() => () => {
+    if (pendingPhotoPreviewUrl) URL.revokeObjectURL(pendingPhotoPreviewUrl);
+  }, [pendingPhotoPreviewUrl]);
   const parentCategories = useMemo(
     () => sortParentCategoriesForRegistration(squareCategories ?? [], items),
     [items, squareCategories],
@@ -566,7 +596,9 @@ export function ItemDetailPage() {
     fileInputRef.current?.click();
   }
 
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+  // 選択した写真はすぐにアップロードせず、白抜きを試せるよう下書きとして保持する。
+  // 「この写真を追加」を押した時点で初めてSupabase・R2へ保存する。
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
     const role = pendingRole;
@@ -577,15 +609,130 @@ export function ItemDetailPage() {
       setPhotoError(validationMessage);
       return;
     }
+    setPhotoError(null);
+    setPendingPhoto({ role, originalFile: file, selectedFile: file, metrics: null });
+  }
+
+  async function removePendingPhotoBackground() {
+    if (!pendingPhoto || backgroundProcessing) return;
+    setBackgroundProcessing(true);
+    setBackgroundStage("preparing");
+    setPhotoError(null);
+    try {
+      const result = await removeBackgroundLocally(pendingPhoto.originalFile, setBackgroundStage);
+      const validationMessage = validateSquareImage(result.file);
+      if (validationMessage) throw new Error(validationMessage);
+      setPendingPhoto((current) => current
+        ? { ...current, selectedFile: result.file, metrics: { ...result.metrics, mode: "automatic" } }
+        : current);
+    } catch (error) {
+      setPhotoError(
+        error instanceof Error
+          ? `背景を白にできませんでした：${error.message}`
+          : "背景を白にできませんでした。元画像はそのまま使用できます。",
+      );
+    } finally {
+      setBackgroundProcessing(false);
+      setBackgroundStage(null);
+    }
+  }
+
+  async function removeSelectedPendingPhotoBackground(prompt: BackgroundSelectionPrompt) {
+    if (!pendingPhoto || backgroundProcessing) return;
+    setSelectionDialogOpen(false);
+    setBackgroundProcessing(true);
+    setBackgroundStage("preparing");
+    setPhotoError(null);
+    try {
+      const result = await removeSelectedBackgroundLocally(pendingPhoto.originalFile, prompt, setBackgroundStage);
+      const validationMessage = validateSquareImage(result.file);
+      if (validationMessage) throw new Error(validationMessage);
+      setPendingPhoto((current) => current
+        ? { ...current, selectedFile: result.file, metrics: { ...result.metrics, mode: "selection" } }
+        : current);
+    } catch (error) {
+      setPhotoError(
+        error instanceof Error
+          ? `なぞり指定の背景処理に失敗しました：${error.message}`
+          : "なぞり指定の背景処理に失敗しました。元画像はそのまま使用できます。",
+      );
+    } finally {
+      setBackgroundProcessing(false);
+      setBackgroundStage(null);
+    }
+  }
+
+  function restorePendingPhotoOriginal() {
+    setPendingPhoto((current) => current
+      ? { ...current, selectedFile: current.originalFile, metrics: null }
+      : current);
+  }
+
+  function cancelPendingPhoto() {
+    if (backgroundProcessing || photoBusy) return;
+    setPendingPhoto(null);
+    setPhotoError(null);
+  }
+
+  async function confirmPendingPhoto() {
+    if (!pendingPhoto || !id || backgroundProcessing || photoBusy) return;
     setPhotoBusy(true);
     setPhotoError(null);
     try {
-      await addPhoto(id, role, file);
+      await addPhoto(id, pendingPhoto.role, pendingPhoto.selectedFile);
+      setPendingPhoto(null);
     } catch (error) {
       setPhotoError(toUserErrorMessage(error, "PHOTO_SAVE"));
     } finally {
       setPhotoBusy(false);
     }
+  }
+
+  function renderPendingPhotoSlot() {
+    if (!pendingPhoto || !pendingPhotoPreviewUrl) return null;
+    return (
+      <div className="photo-slot filled quick-photo-slot">
+        <img
+          src={pendingPhotoPreviewUrl}
+          alt={pendingPhoto.role === "main" ? "正面写真（追加前プレビュー）" : "追加写真（追加前プレビュー）"}
+        />
+        {backgroundProcessing ? (
+          <span className="quick-photo-processing">
+            {backgroundStage ? BACKGROUND_STAGE_LABELS[backgroundStage] : "処理中…"}
+          </span>
+        ) : (
+          <div className="quick-photo-actions">
+            {pendingPhoto.metrics ? (
+              <button
+                type="button"
+                className="btn quick-photo-background"
+                onClick={restorePendingPhotoOriginal}
+                disabled={photoBusy}
+              >
+                元画像
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn quick-photo-background"
+                onClick={removePendingPhotoBackground}
+                disabled={photoBusy}
+              >
+                自動白抜き
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn quick-photo-background"
+              onClick={() => setSelectionDialogOpen(true)}
+              disabled={photoBusy}
+            >
+              なぞり指定
+            </button>
+          </div>
+        )}
+      </div>
+    );
   }
 
   function handleRemovePhoto(photoId: string) {
@@ -796,7 +943,9 @@ export function ItemDetailPage() {
         <div className="content">
           <p className="field-heading">正面写真（採寸に使用）</p>
           <div className="photo-grid">
-            {mainPhoto ? (
+            {pendingPhoto?.role === "main" ? (
+              renderPendingPhotoSlot()
+            ) : mainPhoto ? (
               <div className={`photo-slot filled ${pendingPhotoDeletionIds.includes(mainPhoto.id) ? "pending-delete" : ""}`}>
                 <img src={mainPhoto.previewUrl} alt="正面" />
                 <span className="photo-slot-label">正面</span>
@@ -814,7 +963,12 @@ export function ItemDetailPage() {
                 </button>
               </div>
             ) : (
-              <button type="button" className="photo-slot empty" onClick={() => openPicker("main")} disabled={photoBusy}>
+              <button
+                type="button"
+                className="photo-slot empty"
+                onClick={() => openPicker("main")}
+                disabled={photoBusy || pendingPhoto !== null}
+              >
                 <span>＋</span>
                 <span style={{ fontSize: 12 }}>正面写真を追加</span>
               </button>
@@ -845,11 +999,56 @@ export function ItemDetailPage() {
                 </button>
               </div>
             ))}
-            <button type="button" className="photo-slot empty" onClick={() => openPicker("sub")} disabled={photoBusy}>
+            {pendingPhoto?.role === "sub" && renderPendingPhotoSlot()}
+            <button
+              type="button"
+              className="photo-slot empty"
+              onClick={() => openPicker("sub")}
+              disabled={photoBusy || pendingPhoto !== null}
+            >
               <span>＋</span>
               <span style={{ fontSize: 12 }}>写真を追加</span>
             </button>
           </div>
+
+          {pendingPhoto && (
+            <>
+              {pendingPhoto.metrics && (
+                <div className="background-removal-results" aria-label="背景処理の性能結果">
+                  <p>
+                    {pendingPhoto.metrics.mode === "selection" ? "なぞり指定" : "自動"} 合計
+                    {formatBackgroundRemovalSeconds(pendingPhoto.metrics.totalMs)}（{pendingPhoto.metrics.backend.toUpperCase()}推論
+                    {formatBackgroundRemovalSeconds(pendingPhoto.metrics.mode === "selection"
+                      ? pendingPhoto.metrics.encoderMs + pendingPhoto.metrics.decoderMs
+                      : pendingPhoto.metrics.inferenceMs)}、
+                    {pendingPhoto.metrics.outputWidth}×{pendingPhoto.metrics.outputHeight}px）
+                  </p>
+                </div>
+              )}
+              <p className="hint">
+                白抜きは、この端末内で処理します。商品全体は「自動白抜き」、タグや部分アップは「なぞり指定」をお試しください。
+              </p>
+              <div className="dialog-actions" style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={cancelPendingPhoto}
+                  disabled={backgroundProcessing || photoBusy}
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={confirmPendingPhoto}
+                  disabled={backgroundProcessing || photoBusy}
+                >
+                  {photoBusy ? "追加中…" : "この写真を追加"}
+                </button>
+              </div>
+            </>
+          )}
+
           <p className="hint">
             背面・タグ・襟元・ダメージなど、決まったカテゴリはありません。JPEG・PJPEG・PNG・GIF（各15MB以下）を保存できます。写真は0枚でも保存できます。
           </p>
@@ -859,7 +1058,6 @@ export function ItemDetailPage() {
               「Squareを更新」を押した時にSquareへ反映されます。
             </p>
           )}
-          {photoBusy && <p className="hint">写真を保存しています…</p>}
           {photoError && <p className="form-error">{photoError}</p>}
         </div>
       )}
@@ -1347,6 +1545,13 @@ export function ItemDetailPage() {
           商品を削除
         </button>
       </div>
+      {selectionDialogOpen && pendingPhoto && (
+        <BackgroundSelectionDialog
+          file={pendingPhoto.originalFile}
+          onCancel={() => setSelectionDialogOpen(false)}
+          onApply={(prompt) => removeSelectedPendingPhotoBackground(prompt)}
+        />
+      )}
       {photoDeleteCandidateId && (
         <div className="dialog-backdrop" role="presentation">
           <div className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="photo-delete-title">
