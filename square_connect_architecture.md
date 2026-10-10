@@ -12,12 +12,12 @@
 | UIテーマ | 導入店舗の赤・黒に合わせ、アクセントカラーを **RGB(234, 51, 37) / `#EA3325`** に統一。主要ボタン等は赤地＋白文字 |
 | 言語 | **TypeScript**（フロント・サーバー共通） |
 | DB | **Supabase**（Postgres / Auth）。画像本体はCloudflare R2 |
-| サーバー実行環境 | **Cloudflare Workers** — Square/メルカリ連携・SKU重複チェック等のAPIロジックを実行。Squareトークンを秘匿 |
-| 連携 | Square Catalog API（商品・画像の登録／更新／画像削除、商品情報の手動再取得）。SKU重複はAPI側で保証されないためアプリ側で事前チェック |
+| サーバー実行環境 | **Cloudflare Workers** — Square連携（商品・在庫・Webhook）・R2画像操作・SKU重複チェック等のAPIロジックを実行（メルカリ連携はPhase 4）。Squareトークンを秘匿 |
+| 連携 | Square Catalog API／Inventory API（商品・画像・在庫の登録／更新、商品のアーカイブ／削除、商品情報の手動再取得）と、Webhook（`catalog.version.updated`・`inventory.count.updated`）によるSquare→システムの逆方向同期。SKU重複はAPI側で保証されないためアプリ側で事前チェック |
 | 形態 | 1店舗 → SaaS |
 
-> ステータス：**Phase 0 完了 / Phase 1実装・実環境検証中**（Supabase商品保存、R2写真保存、Square商品・画像連携、Webhook同期、商品単位の手動再取得まで実装済み）
-> 最終更新：2026-08-16
+> ステータス：**Phase 0 完了 / Phase 1 主要機能を実装済み・本番運用中**（Supabase商品保存、R2写真保存、Square商品・画像・在庫連携、Webhook同期、Square公式アーカイブ連携、商品削除、写真の端末内白抜きまで実装済み。未着手の予定は06章末尾を参照）
+> 最終更新：2026-10-10
 
 ---
 
@@ -32,6 +32,8 @@ Web プロトタイプ＝「動く仕様書」。中核パイプラインはヘ�
 | **Tシャツ自動点配置** | 身幅 51.0 / 肩 44.9 / 袖 17.1 / 着丈 67.4（実寸 51 / 46 / 18 / 64） | 色分割＋輪郭プロファイルをWebアプリに実装 |
 | **UX / 画面フロー** | 採寸 → 情報 → 説明文 → CSV まで一巡 | Webアプリとして本番化。RN移植は後続フェーズ |
 
+> 2026-10-10注記：上表はWebプロトタイプでの検証結果。現行のWebアプリは専用マット・マーカーを使わないため、ArUco検知と遠近補正（ホモグラフィ）は**未移植**で、`packages/measure`は背景差分による簡易検出のみを実装している（06.6末尾を参照）。
+
 ---
 
 ## 02. 技術スタック（決定事項）
@@ -40,14 +42,14 @@ Web プロトタイプ＝「動く仕様書」。中核パイプラインはヘ�
   画像アップロード型。スマホの標準カメラで撮影 → Webフォームからアップロード。複数スタッフ・複数端末はブラウザで共通。
 - **APP（後続） — React Native**
   ネイティブ化はストア審査等の手間を踏まえて後回し。Webアプリの画面フロー・ロジックをそのまま移植する前提。
-- **MEASURE — OpenCV相当のロジック（ArUco＋色分割＋ホモグラフィ）**
-  Webプロトで実証済みのロジックをWebアプリでそのまま使用。**写真・採寸は任意項目**：未アップロードでも商品登録を進められ、後から追加・再計測できる。
+- **MEASURE — ブラウザ内の簡易採寸（マーカー無しの背景差分）**
+  現行Webアプリは専用マット・ArUcoマーカーを使わず、背景差分でシルエットを検出して採寸点を比例配置する（絶対値は目安）。Webプロトで実証したArUco＋ホモグラフィによる実寸補正は、専用マットを導入する場合の将来課題。**写真・採寸は任意項目**：未アップロードでも商品登録を進められ、後から追加・再計測できる。
 - **DB — Supabase（Postgres）／画像 — Cloudflare R2**
   商品・店舗・写真メタデータはSupabaseへ、画像ファイル本体は非公開R2バケットへ保存する。現運用は小規模店舗で工程を増やさない方針のためSupabase Authを使わず、Publishable keyで店舗・商品・写真メタデータを読み書きする。利用者や公開範囲が増える場合にログインと店舗単位RLSを再検討する。
 - **SERVER — Cloudflare Workers（TypeScript）**
-  Square/メルカリ連携、SKU重複チェックなどのAPIロジックを実行する層。Squareトークンをここに秘匿し端末には置かない。SupabaseへはREST/クライアントSDK経由でアクセス。
+  Square連携、Webhook受信、R2画像操作、SKU重複チェックなどのAPIロジックを実行する層（メルカリ連携はPhase 4）。Squareトークンをここに秘匿し端末には置かない。SupabaseへはREST/クライアントSDK経由でアクセス。
 - **SQUARE — Cloudflare Workers 経由**
-  Catalog APIで商品を作成・更新し、R2の写真をCatalogImageとして商品へ添付する。Squareの商品名には商品名だけを登録し、管理番号はバリエーションのSKUへ登録する。現状の作成処理は`present_at_all_locations: true`で、登録直後からSquareの全ロケーションで利用できる。Square Dashboardの商品初期設定ではオンラインチャネルを外し、新規商品をPOSレジだけで利用する。EC掲載対象の商品は登録後にSquare Dashboardでチャネルを追加する。**SKU（管理番号）はSquare API側で一意性が保証されないため、作成前にWorkerが`SearchCatalogObjects`で重複チェックする。**
+  Catalog APIで商品を作成・更新し、R2の写真をCatalogImageとして商品へ添付する。Squareの商品名には商品名だけを登録し、管理番号はバリエーションのSKUへ登録する。現状の作成処理は`present_at_all_locations: true`で、登録直後からSquareの全ロケーションで利用できる。Square Dashboardの商品初期設定ではオンラインチャネルを外し、新規商品をPOSレジだけで利用する。EC掲載対象の商品は登録後にSquare Dashboardでチャネルを追加する。**SKU（管理番号）はSquare API側で一意性が保証されないため、作成前にWorkerが`SearchCatalogObjects`で重複チェックする。** 商品のアーカイブはSquare公式の`item_data.is_archived`、削除はCatalog APIの削除で行う（違いは06.7を参照）。
 
 ---
 
@@ -104,7 +106,9 @@ square_webhook_events (square_event_id, event_type, received_at)
 -- 現運用は stores / items / item_photos をanonロールへ公開。利用者や公開範囲が増える場合は認証・店舗スコープRLSを再検討
 -- mgmt_no はスタッフの手入力（2026-07-16変更：自動採番から変更）。店舗内はDB制約とアプリ側で重複を防ぎ、
 -- Square側の重複はWorkerがSearchCatalogObjectsで別途チェックする（二重の防御）
--- deleted_at は商品アーカイブとして使う。アーカイブ後もSKUを保持し、Square商品・Square画像・R2画像は削除しない
+-- deleted_at はシステム側のアーカイブ日時（手動・売切・Square側でのアーカイブ／削除の検出のいずれでも設定）。アーカイブ後もSKUを保持する
+-- square_deleted_at はSquare側で商品が削除されたとき（アプリからの削除、またはSquare側削除の検出）だけ設定する。square_archived_at のような列は設けない
+-- square_sync_state は書き込みのみ、square_webhook_events はイベントIDの記録のみ（どちらも現在の同期処理では参照・重複判定に使っていない）
 -- Square トークンは Cloudflare Workers の秘密（Secrets）として保持（端末に置かない）
 -- gender / category / size / condition / 採寸 / 写真は未設定のままでも Square へ登録・公開してよい
 -- category はSquareの商品分類へ反映する。size / condition は商品説明文へ反映し、gender は現時点ではSquareへ送信しない
@@ -146,17 +150,25 @@ SaaS 化で “変わる所” は薄い層に閉じ込め、コスト源は先�
 | Phase | 状態 | 内容 |
 |---|---|---|
 | **0** | ✅ 済 | **パイプライン検証・Web プロト** — マーカー検知／遠近補正／自動配置を実測検証。UX 一巡を実装。 |
-| **1** | 🚧 実装・検証中 | **Webアプリ化 ＋ Supabase ＋ R2 ＋ Square連携** — 商品・画像登録、Webhook同期、商品単位の手動再取得まで実装済み。同期状態の一覧表示は次の作業。 |
+| **1** | ✅ 主要機能実装済み・本番運用中 | **Webアプリ化 ＋ Supabase ＋ R2 ＋ Square連携** — 商品・画像・在庫の登録／更新、Webhook同期、Square公式アーカイブ連携（手動・売切・Square側検出）、商品削除、写真の端末内白抜き、同期状態バッジの一覧表示まで実装済み。 |
 | **2** | ○ 後 | **採寸・写真ワークフローの充実** — 自動採寸精度向上、追加写真ストリップ、タグOCR等をWebアプリ上で拡充。 |
 | **3** | ○ 後 | **ネイティブアプリ化（React Native）** — ライブカメラ検知・リアルタイム撮影ガイド。ストア審査対応。Webアプリの画面フロー・ロジックを移植。 |
-| **4** | ○ 後 | **マルチデバイス運用強化・他チャネル在庫連携** — 複数スタッフ・複数端末での競合制御、メルカリShops等の他チャネル在庫同期（詳細は[[square-mercari-api-capabilities]]メモ）。 |
+| **4** | ○ 後 | **マルチデバイス運用強化・他チャネル在庫連携** — 複数スタッフ・複数端末での競合制御、メルカリShops等の他チャネル在庫同期（調査メモはリポジトリ未収載）。 |
 | **5** | ○ 後 | **SaaS 化** — Supabase Auth・店舗単位RLS・マルチテナント／課金／他店 OAuth・オンボーディング。 |
 
 ### Phase 1 の作業ブロック
 1. **最小商品登録（最優先）**：必須入力を「管理番号（SKU、手入力）」「商品名」「金額」「在庫数」の4項目に絞り、在庫数は1を初期表示する。対象・カテゴリ・サイズ・写真・採寸・コンディションはすべて未入力でよい。
 2. **Square 最小連携**：トークンを秘匿するCloudflare WorkerからSquare Catalog APIへ商品を作成する。作成前に`SearchCatalogObjects`でSKU重複チェックを行い、Square側の商品名には商品名だけを登録し、管理番号はバリエーションのSKUへ登録する。通信断で作成結果だけ失われた場合はSKUを再照会して作成済みIDを復旧する。
-3. **写真アップロード＋自動採寸（同フェーズ内で追加）**：スマホの標準カメラで撮った正面写真をWebフォームからアップロード→アップロード後にマーカー検出・遠近補正・自動採寸を実行→結果を確認・修正。ライブ撮影ガイド（リアルタイム表示）はこの段階では実装しない（Phase 3のネイティブ化で対応）。
+3. **写真アップロード＋白抜き＋採寸（同フェーズ内で追加）**：スマホの標準カメラで撮った写真をWebフォームから追加する。アップロード前に端末内（ブラウザ）で背景を白にする「自動白抜き」「なぞり指定」を試せる（クイック登録・商品詳細の両方）。採寸は手動入力が基本で、正面写真からの自動採寸はマーカー無しの背景差分による簡易検出（試験機能・トップスのみ・絶対値は目安）。ライブ撮影ガイド（リアルタイム表示）はこの段階では実装しない（Phase 3のネイティブ化で対応）。
 4. **後追い編集**：対象・カテゴリ・サイズ・写真・採寸・コンディションは商品登録後いつでも追記・修正でき、更新時にSquare側の商品情報（タイトル・説明文・画像）も反映する。写真削除は画面内で削除予定にし、保存前は外部状態を変更しない。下書き保存で削除予定を保持し、Square更新時にSquare画像を削除してSupabaseを論理削除する。復元用のR2原本は保持する。
+
+### 実装予定（未着手）
+- アーカイブ写真のR2期限削除（30日後・Cloudflare Cron。詳細は06.6の「将来対応」）
+- 同期エラー履歴の表示と定期照合
+- Squareでのアーカイブ解除のシステムへの自動反映、およびシステム側からの復元
+- アーカイブ理由に「Squareでアーカイブ」を追加（現在はSquare側の直接アーカイブも「手動」／在庫0なら「売切」と表示される）
+- 詳細入力状況（写真・採寸・基本情報の充足）のトラッキングの作り直し（一旦廃止中）
+- 整理候補：未使用コード（`searchChangedSquareItems`、`getLastCatalogUpdatedAt`、UIから呼ばれない`POST /api/items/sync-active-from-square`）と、書き込みのみのテーブル（`square_sync_state`、`square_webhook_events`）
 
 ---
 
@@ -215,9 +227,9 @@ POSレジだけで利用する。EC掲載が必要な商品だけ、登録後に
    ▼
 [商品詳細編集]
    ├─ 写真アップロード（R2へ保存。正面はSquareのプライマリ画像、追加写真は通常画像として添付）
-   │     ├─ 写真追加：R2とSupabaseへ保存し、Square更新時にSquareへ同期
+   │     ├─ 写真追加：選択→プレビュー（任意で自動白抜き／なぞり指定／元画像）→「この写真を追加」でR2とSupabaseへ保存し、Square更新時にSquareへ同期
    │     └─ 写真削除：削除予定→下書き保存→Square更新でSquare削除・DB論理削除（R2原本保持）
-   │     └─ 正面写真アップロード時のみ：自動採寸（マーカー検出・遠近補正・4項目算出）→ 結果確認・修正
+   │     └─ 採寸タブの「自動検出」（試験機能・トップスのみ。マーカー無しの背景差分による簡易検出）→ 候補を確認して反映・修正
    ├─ 基本情報（対象・カテゴリ・サイズ）— 任意
    ├─ コンディション選択（未設定のままでも可）
    └─ 説明文プレビュー（テンプレ自動生成。入力済み項目のみ反映、未設定項目は行ごと省略）
@@ -236,14 +248,14 @@ POSレジだけで利用する。EC掲載が必要な商品だけ、登録後に
 1. ログインなし（現在の小規模店舗運用。URLを知っている利用者がアクセス可能。運用規模が変わる場合にスタッフ認証を再検討）
 2. **商品一覧（ホーム）** — **2026-07-16再改訂：状態バッジ・フィルタ・統計はすべてSquare登録状況（Square登録済み／Square未登録）に統一**。詳細（写真・採寸・基本情報）が埋まっているかどうかのトラッキングは一旦廃止し、作り直す予定。＋新規登録ボタン。あわせて商品管理システム的な要素として、**統計サマリー**（総数／Square登録済み／Square未登録の3件）、**検索・絞り込み**（商品名・カテゴリ・SKUでのテキスト検索＋Square登録状況でのフィルタ）、**並べ替え**（**2026-07-16改訂：登録日時を実際には保持していなかった「登録が新しい/古い順」は廃止**。商品番号順（昇順・降順）・価格が安い/高い順・商品名のあいうえお順に変更）を備える。各行のSKU表記は「SKU」というラベルを付けず番号のみ表示する。
 
-**Square反映状態の判定**：`square_object_id`、`updated_at`、`square_synced_at`、`square_deleted_at`と、`item_photos.square_image_id`、`pending_delete_at`から、`Square未登録`、`Square未反映`、`Square反映済み`、`Square側で削除済み`の4状態を算出する。登録済み商品を下書き保存した場合、未反映写真または削除予定写真がある場合は`Square未反映`とし、Square更新または最新情報取得の成功後に`Square反映済み`へ戻す。この表示は永久的な一致保証ではなく、状態バッジの下に`Square最終確認日時`を併記する。Squareの商品変更・削除は`catalog.version.updated`、在庫変更・売切は`inventory.count.updated` WebhookでSupabaseへ反映し、ブラウザへフォーカスが戻った際に一覧を自動再読込する。登録済みの商品詳細を開いた際と詳細画面へ戻った際は、30秒間の連続取得抑止を設けたうえで対象IDの最新値をSquareから自動取得し、手動取得ボタンも提供する。商品一覧の全件更新ボタンと定期照合は設けず、Webhookを取りこぼした場合は既存の手動アーカイブで対応する。
+**Square反映状態の判定**：`square_object_id`、`updated_at`、`square_synced_at`、`square_deleted_at`と、`item_photos.square_image_id`、`pending_delete_at`から、`Square未登録`、`Square未反映`、`Square反映済み`、`Square側で削除済み`の4状態を算出する。登録済み商品を下書き保存した場合、未反映写真または削除予定写真がある場合は`Square未反映`とし、Square更新または最新情報取得の成功後に`Square反映済み`へ戻す。この表示は永久的な一致保証ではなく、状態バッジの下に`Square最終確認日時`を併記する。Squareの商品変更・削除は`catalog.version.updated`（Square側での直接アーカイブも同Webhookと手動取得で検出してシステム側をアーカイブする）、在庫変更・売切は`inventory.count.updated` WebhookでSupabaseへ反映し、ブラウザへフォーカスが戻った際に一覧を自動再読込する。登録済みの商品詳細を開いた際と詳細画面へ戻った際は、30秒間の連続取得抑止を設けたうえで対象IDの最新値をSquareから自動取得し、手動取得ボタンも提供する。商品一覧の全件更新ボタンと定期照合は設けず、Webhookを取りこぼした場合は既存の手動アーカイブで対応する。
 3. **クイック登録** — 商品番号（SKU）・商品名・金額・在庫数の4つを必須入力とし、在庫数は1を初期表示する。カテゴリと写真は任意とする（SKUはスタッフの手入力、金額と在庫数は0〜9のみ入力可）。カテゴリはSquareの親子階層に合わせた「大カテゴリ→中カテゴリ」の2段階選択とし、大カテゴリだけ、または未設定でも登録できる。中カテゴリは選択した大カテゴリの配下だけを表示する。表示順は現在月から判定する季節との相性（春=3〜5月、夏=6〜8月、秋=9〜11月、冬=12〜2月）→商品一覧での利用回数→カテゴリ名の日本語順とし、大カテゴリは配下の評価を集約する。季節外（例：夏のダウン）は下位へ送る。選択したカテゴリ名とIDをSupabaseへ保存する。Square登録時、大カテゴリのみなら`CatalogItem.categories`と`reporting_category`の両方へ大カテゴリIDを設定し、中カテゴリを選んだ場合は`categories`へ中カテゴリID、`reporting_category`へ大カテゴリIDを設定する。在庫追跡を有効にし、Inventory APIで対象店舗の`IN_STOCK`を設定する。「下書き保存」を押した場合だけSupabaseの下書きとして一覧へ残す。「Squareに登録」では処理用の商品・写真を一時保存するが、Square登録が失敗した場合は完全破棄し、入力値と選択画像を保持したまま画面に留まる。成功時だけSquare IDをSupabaseへ保存し、商品一覧へ遷移する。写真なしでは画像同期を行わず、写真ありで同期に失敗した場合だけ警告する。Square作成後に応答だけ失われた場合はSKU再照会でIDを復旧し、重複登録を防ぐ。入力金額はSquareのJPY固定価格へそのまま送り、アプリでは税計算や税ID設定を行わない。
 4. **商品詳細編集**（タブ構成、いつでも中断・再開可。**2026-07-16改訂：タブ順を基本情報→写真→採寸→説明文に変更、商品一覧から開いた際のデフォルトタブも基本情報に統一**）
    - 4a. 基本情報：Square連携項目（商品番号（SKU）・商品名・カテゴリ・価格）とアプリ管理項目（対象・表記サイズ・コンディション）を画面上で分ける。他の商品と重複するSKUに変更した場合は警告を表示する。カテゴリはSquareの`ListCatalog`（`types=CATEGORY`）で取得した既存カテゴリを、新規登録と同じ「大カテゴリ→中カテゴリ」の2段階で選択する（自由入力フォールバックなし）。選択IDを下書きへ保持し、Square登録・更新時は中カテゴリを`categories`、大カテゴリを`reporting_category`へ反映する。表記サイズとコンディションはSquareの商品説明文へ反映し、対象は現時点ではSquareへ送信しない
-   - 4b. 写真管理：非公開R2へのアップロード、正面／追加写真の管理、Square CatalogImageへの添付・段階削除同期。写真単体の削除操作は保存前に取り消せ、Square更新時にだけ反映する。Squareから写真だけを削除した場合はR2原本を保持する。正面写真はSquareのプライマリ画像とする
+   - 4b. 写真管理：非公開R2へのアップロード（選択後のプレビューで端末内の白抜き〔自動／なぞり指定〕を試せ、「この写真を追加」で確定）、正面／追加写真の管理、Square CatalogImageへの添付・段階削除同期。写真単体の削除操作は保存前に取り消せ、Square更新時にだけ反映する。Squareから写真だけを削除した場合はR2原本を保持する。正面写真はSquareのプライマリ画像とする
    - 4c. 採寸：「トップス／パンツ」を切り替える。トップスは着丈・身幅・肩幅・袖丈、パンツはウエスト・股上・股下・もも周り・裾周りを手動入力できる。両方を同時使用せず、入力済みの反対側へ切り替える際は確認後に旧寸法を削除する。写真からの自動計測はトップスの試験機能として残し、候補を明示的に反映した後で手動修正する
    - 4d. 説明文プレビュー：自動生成テンプレートの確認・編集。商品名・SKUは表示のたびに現在値から組み立てるため、4aでの変更が即座に反映される
-5. **アーカイブ** — 通常一覧直下の2分割タブからアーカイブ一覧へ移動する。検索・カテゴリ絞り込み・並べ替えに対応し、理由（売切／Squareで削除済み／手動）と日時を表示する。手動アーカイブはSquare側の商品・写真とR2画像を削除せず、SKUも使用済みのまま保持する。Squareの在庫・カタログWebhookで在庫0または削除済みを検出した商品は自動アーカイブする。Webhookを取りこぼした場合は一覧の「選択」から手動アーカイブする。
+5. **アーカイブ** — 通常一覧直下の2分割タブからアーカイブ一覧へ移動する。検索・カテゴリ絞り込み・並べ替えに対応し、理由（売切／Squareで削除済み／手動）と日時を表示する。手動アーカイブはSquare登録済みの商品をSquare公式のアーカイブ（`is_archived`）にしたうえでシステム側をアーカイブし、R2画像は削除せず、SKUも使用済みのまま保持する。Squareの在庫・カタログWebhookで在庫0（Squareもアーカイブする）・削除済み・Square側での直接アーカイブのいずれかを検出した商品は自動アーカイブする。理由表示は「売切／Squareで削除済み／手動」の3種で、Square側で直接アーカイブした商品は「手動」（在庫0なら「売切」）に分類される。Webhookを取りこぼした場合は一覧の「選択」から手動アーカイブする。
 6. **商品削除** — 商品詳細で確認ダイアログを経由する。Square登録済みならSquare商品削除成功後に商品をアーカイブし、未登録ならシステム内だけでアーカイブする。Square上ですでに存在しない商品は削除済みとして扱う。システム上の削除とSquare削除WebhookではR2写真も削除し、売切・手動アーカイブでは写真を保持する。Square削除失敗時はローカル状態を変更しない。
 7. **将来対応：アーカイブ写真の期限削除** — 売切・手動アーカイブから30日経過した商品のR2写真をCloudflare Cronで1日1回削除する。商品レコードは履歴として保持し、写真削除完了日時を商品へ記録して再実行を安全にする。R2 Lifecycleは画像のアップロード日時基準となるため使用しない。現時点では未実装。
 8. 設定・マット登録（後続）
@@ -273,7 +285,7 @@ POSレジだけで利用する。EC掲載が必要な商品だけ、登録後に
 `docs/mvp_prototype.html`は単一HTMLファイル＋バニラJSの「動く仕様書」（画面遷移は`.screen`のshow/hideとlocalStorage、マーカー検出は自前のARライブラリ実装、バックエンド無し・単一端末前提）。新しい画面構成（商品一覧⇄クイック登録⇄商品詳細編集、Supabase・Cloudflare Workers連携、複数端末共有）とは前提が大きく異なるため、**このファイルをそのまま本番アプリへ改修していく方針ではない**。
 
 - 新しいWebアプリは別のTypeScriptプロジェクトとして立ち上げる（画面/ルーティング/状態管理/Supabaseクライアント/Cloudflare Workers呼び出しを持つ構成）。
-- `mvp_prototype.html`からは**検証済みのアルゴリズム部分だけを移植**する：マーカー辞書・検出（`AR.Dictionary`/`AR.Detector`）、ホモグラフィ（`solveHomography`/`applyH`）、自動ランドマーク配置・採寸計算（`autoLandmarks`/`placeLandmarks`/`computeMeas`）。これらをTypeScriptモジュールとして切り出し、新アプリの「採寸」タブから呼び出す。
+- `mvp_prototype.html`からは**検証済みのアルゴリズム部分だけを移植**する：マーカー辞書・検出（`AR.Dictionary`/`AR.Detector`）、ホモグラフィ（`solveHomography`/`applyH`）、自動ランドマーク配置・採寸計算（`autoLandmarks`/`placeLandmarks`/`computeMeas`）。これらをTypeScriptモジュールとして切り出し、新アプリの「採寸」タブから呼び出す（実際に移植済みなのは下記のマーカー無しの簡易検出のみで、マーカー検出・ホモグラフィは未移植）。
 - `mvp_prototype.html`自体は仕様確認用の参照物として残し、削除・改修はしない。
 
 **2026-07-16実装：マーカー無しの簡易検出（`packages/measure`）**
@@ -282,6 +294,28 @@ POSレジだけで利用する。EC掲載が必要な商品だけ、登録後に
 - `DEFAULT_MEASURE_POINTS`（7点）が前提とする基準領域（`REFERENCE_BOUNDS`）から、検出した実際の矩形へ各点を比例配置し直す（`placeLandmarksFromBounds`）
 - 検出できなかった場合（無地でない背景・服が縁まではみ出す等）は`DEFAULT_MEASURE_POINTS`にフォールバックし、UI側は「検出できませんでした・中央に仮配置」と正直に表示する
 - あくまで目安の位置合わせであり、実寸への換算はマーカーによる縮尺基準が無いため比例計算のまま（絶対値の精度は保証しない）。マーカー＋ホモグラフィによる正確な実寸補正は、専用マットを導入する場合の将来課題として残す。
+
+---
+
+## 06.7 アーカイブ・削除の状態遷移（2026-10実装）
+
+「アーカイブ」は一覧から隠すだけでSquareの商品とR2写真を残す操作、「削除」はSquareの商品を消してR2写真も消す操作として、厳密に区別する。
+
+| 操作 | システム（`items`） | Square | R2画像 |
+|---|---|---|---|
+| 手動アーカイブ（一覧の「選択」） | `deleted_at`を設定→アーカイブ一覧へ | `is_archived: true`（登録済みのみ。Square成功後にシステム側を更新） | 保持 |
+| 売切（`inventory.count.updated`で在庫0） | 同上 | 同上 | 保持 |
+| Square側で直接アーカイブ（`catalog.version.updated`／商品詳細の手動取得で検出） | `deleted_at`のみ設定（`square_deleted_at`は触らない） | アーカイブ済み | 保持 |
+| 商品削除（商品詳細の「商品を削除」） | `deleted_at`＋`square_deleted_at`を設定→アーカイブ一覧へ | 商品を削除 | 削除 |
+| Square側で直接削除（同Webhook／手動取得で検出） | 同上 | 削除済み | 削除 |
+
+- Squareのアーカイブは「`RetrieveCatalogObject`で最新の商品全体を取得→`item_data.is_archived`だけを変更→`UpsertCatalogObject`」（`idempotency_key`付き）。Upsertはオブジェクト全体の置換のため、バリエーション・カテゴリ・画像などの既存属性を維持する。既に`is_archived: true`ならUpsertを送らず成功として扱う。
+- Squareへの反映に失敗した場合はシステム側をアーカイブしない。手動アーカイブはエラー（502）を返し、在庫Webhookは非200を返してSquareの再送に委ねる（再送されても安全な冪等処理）。
+- 手動アーカイブ時にSquare側で商品が既に存在しない（404）場合は、Squareで削除済みの商品として既存の削除処理（`square_deleted_at`記録・R2写真削除）に倒す。
+- Square未登録の商品はSquareへ通信せず、`deleted_at`だけを更新する。
+- 一覧からの一括アーカイブは3件ずつ順番に処理し、一部が失敗しても成功分は反映済みとして、失敗分だけ選択を残して再試行できる。在庫Webhookも3件ずつ処理する。
+- DB列の追加はなく、`deleted_at`をシステム側のアーカイブ日時として流用する。アーカイブ解除・復元は未対応。
+
 ---
 
 ## 07. コスト感（Supabase）
@@ -307,12 +341,12 @@ square_connect/
 │   │   └── Supabaseクライアントで直接DB読み書き（テスト中はanon公開）
 │   │       Worker Static AssetsとしてAPIと一体デプロイ
 │   └── worker/               # Cloudflare Workers + Hono
-│       └── Square/メルカリ連携、SKU重複チェックなど「秘密を扱う」処理のみ担当
+│       └── Square連携（メルカリ連携は将来）、SKU重複チェックなど「秘密を扱う」処理のみ担当
 │           Squareトークン等はWorkerのSecretsに保持
 ├── packages/
 │   ├── shared/                # 共有型・zodスキーマ（Item, MeasurementResult, Square連携用の型など）
-│   └── measure/               # 採寸ロジック（docs/mvp_prototype.htmlから移植：AR.Dictionary/AR.Detector・
-│   │                             solveHomography・autoLandmarks/placeLandmarks/computeMeas）
+│   └── measure/               # 採寸ロジック（マーカー無しの背景差分によるシルエット検出・採寸点の比例配置。
+│   │                             ArUco検出・ホモグラフィは未移植）。computeForegroundBounds / placeLandmarksFromBounds / calculateMeasurements
 │   │                             apps/web の「採寸」タブから呼び出す（ブラウザ内で完結）
 ├── supabase/
 │   └── migrations/            # 初期スキーマ＋Square画像ID・カテゴリID・写真削除状態、テスト運用向け公開RLS
@@ -330,14 +364,23 @@ square_connect/
 - `apps/worker`：Squareトークンなど**秘密を扱う処理**とR2画像操作を担当（Catalog API呼び出し、画像添付・削除、SKU重複チェック、将来のメルカリ連携）。`apps/web`からはこのWorkerを介してのみSquareとR2へ書き込む
 - `packages/measure`：ブラウザで完結する採寸ロジック。サーバーに画像を送らず処理する非機能要件（元要件19章）にも合致
 
-**テスト**：`apps/web`・`packages/measure`はVitest。`apps/worker`は`@cloudflare/vitest-pool-workers`でWorkers環境を再現してテスト。
+**テスト**：`apps/web`・`packages/measure`はVitest。`apps/worker`も通常のVitestで、`fetch`をモックしたHonoアプリ（`app.request`）に対するルート単位のテストを`apps/worker/src/index.test.ts`に集約している（`@cloudflare/vitest-pool-workers`はdevDependenciesにあるが現在は使っていない）。`apps/web`にコンポーネント／ページのテストはなく、`src/lib`の純粋関数のテストのみ。
 
 **APIの設定・秘密情報はすべて`apps/worker`側に閉じる**：
-- Square/メルカリのアクセストークンは**Cloudflare Workers Secrets**として登録（`wrangler secret put SQUARE_ACCESS_TOKEN`）。リポジトリのコードには書かず、実行時に環境変数として注入される。
+- Squareのアクセストークン（将来メルカリ連携を追加する場合はそのトークンも）は**Cloudflare Workers Secrets**として登録（`wrangler secret put SQUARE_ACCESS_TOKEN`）。リポジトリのコードには書かず、実行時に環境変数として注入される。
 - Supabaseの管理権限には新しいSecret key（`sb_secret_...`）を使用し、`SUPABASE_SECRET_KEY`としてCloudflare Workers Secretsへ登録する。Legacy API Keysの`service_role`は使用せず、Data APIには`apikey`ヘッダーだけで送信する。
 - Catalog API呼び出し・SKU重複チェックなどのロジックも`apps/worker`のTypeScriptコードに実装する。
-- `apps/web`はSquare APIを直接叩かず、`apps/worker`の`POST /api/items/:id/register-to-square`、`PATCH /api/items/:id/square`、`POST /api/items/:id/sync-from-square`、`POST /api/items/:id/photos`、`DELETE /api/items/:id/photos/:photoId`、`POST /api/items/:id/photos/sync-to-square`、`GET /api/square/categories`を利用する。SquareトークンとR2バインディングはWorker内に閉じる。
+- `apps/web`はSquare APIを直接叩かず、`apps/worker`の次のAPIを利用する：`POST /api/items/:id/register-to-square`、`PATCH /api/items/:id/square`、`POST /api/items/:id/sync-from-square`、`POST /api/items/:id/archive`、`DELETE /api/items/:id/square`（Square商品の削除＋アーカイブ）、`POST /api/items/:id/photos`、`DELETE /api/items/:id/photos/:photoId`、`POST /api/items/:id/photos/sync-to-square`、`GET /api/square/categories`、`GET /media/*`（R2画像の配信）。このほか`POST /api/webhooks/square`はSquareからの受信用、`POST /api/items/sync-active-from-square`（管理中商品の一括照会）は現在UIから呼ばれていない。SquareトークンとR2バインディングはWorker内に閉じる。
 - Sandbox/本番の切り替えなど非秘密の設定は`apps/worker/wrangler.toml`の環境変数（`[vars]`・環境ごとの`[env.xxx]`）で管理する。
+
+---
+
+## 09. デプロイ・運用
+
+- GitHubの`main`へpushするとCloudflareのGit連携（Workers Builds）が自動でビルド・デプロイする（GitHub Actionsは使用していない）。Web（`apps/web/dist`）は同じWorkerの静的アセットとして配信する。
+- 実行時変数・シークレット（Square・Supabase secret key等）はCloudflareのダッシュボード／`wrangler secret put`で管理し、`wrangler.toml`の`keep_vars = true`により再デプロイしても保持される。フロントのBuild variables（`VITE_SUPABASE_URL`等）はビルド時専用で、Workerの実行時には使えない。
+- `index.html`は`Cache-Control: public, max-age=0, must-revalidate`で配信されるため、デプロイ後は通常の再読み込みで最新版になる。開きっぱなしのタブは古いJavaScriptのままなので、画面が古いときはまず再読み込みを案内する。
+- GitHub organizationを移管した場合の再接続手順など、運用上の詳細はREADME.mdの「デプロイ」を参照。
 
 ---
 
